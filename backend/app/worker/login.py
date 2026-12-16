@@ -152,13 +152,23 @@ class Session:
         fields = [self.cfg.get("user_field") or "username"]
         if not self.cfg.get("user_field"):
             fields.append("email")
+        pf = self.cfg.get("pass_field") or "password"
         resp = None
+        # JSON first, then form-encoded (FastAPI / OAuth2 password flow, Spring form login), each with
+        # "username" and then "email". The next shape is tried only when the request shape was rejected
+        # (400/415/422); a 401/403 is a wrong password, and repeating it would count towards a lockout.
         for uf in fields:
-            body = json.dumps({uf: self.username, self.cfg.get("pass_field") or "password": self.password}).encode()
-            resp = self._fetch(url, "POST", {"Content-Type": "application/json", "Accept": "application/json"}, body)
-            # retry with "email" only when the request shape was rejected; a 401/403 is a wrong password
-            # and repeating it would count towards an account lockout
-            if resp.status not in (400, 422):
+            for enc in ("json", "form"):
+                if enc == "json":
+                    body = json.dumps({uf: self.username, pf: self.password}).encode()
+                    ctype = "application/json"
+                else:
+                    body = urllib.parse.urlencode({uf: self.username, pf: self.password}).encode()
+                    ctype = "application/x-www-form-urlencoded"
+                resp = self._fetch(url, "POST", {"Content-Type": ctype, "Accept": "application/json"}, body)
+                if resp.status not in (400, 415, 422):
+                    break
+            if resp.status not in (400, 415, 422):
                 break
         jar: dict = {}
         _merge(jar, set_cookies(resp))

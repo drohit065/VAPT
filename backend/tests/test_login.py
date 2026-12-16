@@ -55,6 +55,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, json.dumps({"data": {"accessToken": TOKEN}}).encode(), "application/json")
             else:
                 self._send(401, b'{"error": "bad"}', "application/json")
+        elif self.path == "/api/oauth/login":  # FastAPI OAuth2PasswordRequestForm: form-encoded only
+            if (self.headers.get("Content-Type") or "").startswith("application/json"):
+                return self._send(422, b'{"detail": "field required"}', "application/json")
+            f = dict(urllib.parse.parse_qsl(body))
+            ok = f.get("username") == "carol" and f.get("password") == "Secret-3"
+            self._send(200 if ok else 401, json.dumps({"access_token": TOKEN} if ok else {"detail": "bad"}).encode(),
+                       "application/json")
         elif self.path == "/do-login":
             f = dict(urllib.parse.parse_qsl(body))
             if f.get("_csrf") == "csrf123" and f.get("email") == "bob" and f.get("pwd") == "Secret-2" \
@@ -100,6 +107,13 @@ def test_form_login_with_csrf_and_cookies(server):
     s = session(server, "/login", "bob", "Secret-2", check="/api/me")
     h = s.headers()
     assert s.kind_used == "form" and f"SID={SESSION}" in h["Cookie"]
+
+
+def test_api_login_falls_back_to_form_encoding(server):
+    s = session(server, "/api/oauth/login", "carol", "Secret-3", kind="api", check="/api/me")
+    assert s.headers() == {"Authorization": f"Bearer {TOKEN}"}
+    with pytest.raises(login_mod.LoginError, match="HTTP 401"):
+        session(server, "/api/oauth/login", "carol", "wrong", kind="api").headers()
 
 
 def test_wrong_password_is_a_clear_error(server):
