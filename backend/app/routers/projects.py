@@ -42,6 +42,15 @@ class ScheduleIn(BaseModel):
     git_token: str = Field(default="", max_length=1000)          # git
     auth_a: str = Field(default="", max_length=20000)            # url: user A headers
     auth_b: str = Field(default="", max_length=20000)            # url: user B headers
+    login_url: str = Field(default="", max_length=2000)          # url: username/password login
+    login_type: str = Field(default="auto", max_length=10)
+    login_user_a: str = Field(default="", max_length=500)
+    login_pass_a: str = Field(default="", max_length=1000)
+    login_user_b: str = Field(default="", max_length=500)
+    login_pass_b: str = Field(default="", max_length=1000)
+    login_user_field: str = Field(default="", max_length=100)
+    login_pass_field: str = Field(default="", max_length=100)
+    login_check_url: str = Field(default="", max_length=2000)
     registry_user: str = Field(default="", max_length=200)       # image
     registry_password: str = Field(default="", max_length=4000)  # image
     clear_credentials: bool = False
@@ -51,9 +60,19 @@ def _creds_payload(p: Project, body: ScheduleIn) -> str | None:
     """The same encrypted payload format a manual scan of this project type uses, or None."""
     import json
 
-    from ..security import ValidationError, parse_auth_headers
+    from ..security import ValidationError, parse_auth_headers, parse_login
     if p.source_type == "git" and body.git_token.strip():
         return body.git_token.strip()
+    if p.source_type == "url" and (body.login_url.strip() or body.login_user_a.strip()):
+        if body.auth_a.strip():
+            raise HTTPException(400, "Use either the username/password login or pasted headers, not both.")
+        try:
+            login = parse_login(p.source.splitlines(), body.login_url, body.login_type, body.login_user_a,
+                                body.login_pass_a, body.login_user_b, body.login_pass_b, body.login_user_field,
+                                body.login_pass_field, body.login_check_url)
+        except (ValidationError, ValueError) as e:
+            raise HTTPException(400, str(e))
+        return json.dumps({"a": {}, "b": {}, "login": login})
     if p.source_type == "url" and body.auth_a.strip():
         try:
             return json.dumps({"a": parse_auth_headers(body.auth_a), "b": parse_auth_headers(body.auth_b)})

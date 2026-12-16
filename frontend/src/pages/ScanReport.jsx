@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom'
 import { api } from '../api.js'
 import { can } from '../components/Layout.jsx'
+import LoginFields, { EMPTY_LOGIN, loginPayload } from '../components/LoginFields.jsx'
 import { CountChips, SEVERITIES, SevBadge, SeverityBar, fmtTime } from '../components/Severity.jsx'
 
 const CHECK_LABELS = {
@@ -227,11 +228,13 @@ function ScheduleCard({ project, canEdit, onSaved }) {
   const [schedule, setSchedule] = useState(project.schedule || 'none')
   const [hour, setHour] = useState(project.schedule_hour ?? 2)
   const [showCreds, setShowCreds] = useState(false)
+  const [credMode, setCredMode] = useState('login')
+  const [login, setLogin] = useState(EMPTY_LOGIN)
   const [creds, setCreds] = useState({ git_token: '', auth_a: '', auth_b: '', registry_user: '', registry_password: '' })
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const [msg, setMsg] = useState('')
-  const credsEntered = Object.values(creds).some(v => v.trim())
+  const credsEntered = Object.values(creds).some(v => v.trim()) || Object.keys(loginPayload(login)).length > 0
   const dirty = schedule !== (project.schedule || 'none') || Number(hour) !== (project.schedule_hour ?? 2) || credsEntered
 
   if (project.source_type === 'zip') return null
@@ -242,16 +245,20 @@ function ScheduleCard({ project, canEdit, onSaved }) {
     setBusy(true); setErr(''); setMsg('')
     try {
       const p = await api(`/api/projects/${project.id}/schedule`, {
-        method: 'PUT', body: { schedule, hour_utc: Number(hour), ...creds, ...extra },
+        method: 'PUT',
+        body: { schedule, hour_utc: Number(hour), ...creds,
+                ...(type === 'url' && credMode === 'login' ? loginPayload(login) : {}),
+                ...(type === 'url' && credMode === 'login' ? { auth_a: '', auth_b: '' } : {}), ...extra },
       })
       onSaved({ ...project, ...p })
       setCreds({ git_token: '', auth_a: '', auth_b: '', registry_user: '', registry_password: '' })
+      setLogin(EMPTY_LOGIN)
       setShowCreds(false)
       setMsg('Schedule saved.')
     } catch (e) { setErr(e.message) } finally { setBusy(false) }
   }
 
-  const credLabel = { git: 'access token', url: 'login headers', image: 'registry login' }[type]
+  const credLabel = { git: 'access token', url: 'login', image: 'registry login' }[type]
 
   return (
     <div className="card schedule-card">
@@ -302,6 +309,13 @@ function ScheduleCard({ project, canEdit, onSaved }) {
                   <input id="sgt" type="password" autoComplete="off" value={creds.git_token} onChange={e => setC('git_token', e.target.value)} /></div>
               )}
               {type === 'url' && (
+                <div className="segmented" style={{ margin: '0 0 8px' }}>
+                  <button type="button" className={credMode === 'login' ? 'on' : ''} onClick={() => setCredMode('login')}>Username &amp; password</button>
+                  <button type="button" className={credMode === 'headers' ? 'on' : ''} onClick={() => setCredMode('headers')}>Session headers</button>
+                </div>
+              )}
+              {type === 'url' && credMode === 'login' && <LoginFields value={login} onChange={setLogin} idPrefix="sl" />}
+              {type === 'url' && credMode === 'headers' && (
                 <div className="grid2">
                   <div className="field"><label htmlFor="sa">User A headers</label>
                     <textarea id="sa" className="mono" rows={2} spellCheck={false} placeholder="Authorization: Bearer …"

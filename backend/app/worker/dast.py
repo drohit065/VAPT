@@ -93,7 +93,7 @@ def _context(verify: bool) -> ssl.SSLContext:
 
 
 def fetch(url: str, ip: str, method: str = "GET", headers: dict | None = None,
-          verify: bool = True, timeout: float = TIMEOUT) -> Resp:
+          verify: bool = True, timeout: float = TIMEOUT, body: bytes | None = None) -> Resp:
     """One request to `url`, connecting to the pre-validated `ip`. Redirects are not followed."""
     p = urlsplit(url)
     host = p.hostname or ""
@@ -103,7 +103,8 @@ def fetch(url: str, ip: str, method: str = "GET", headers: dict | None = None,
     conn = (_PinnedHTTPS(host, ip, port, timeout, _context(verify)) if https
             else _PinnedHTTP(host, ip, port, timeout))
     try:
-        conn.request(method, path, headers={"User-Agent": USER_AGENT, "Accept": "*/*", **(headers or {})})
+        conn.request(method, path, body=body,
+                     headers={"User-Agent": USER_AGENT, "Accept": "*/*", **(headers or {})})
         r = conn.getresponse()
         body = r.read(MAX_BODY)
         return Resp(url, r.status, [(k.lower(), v) for k, v in r.getheaders()], body, method)

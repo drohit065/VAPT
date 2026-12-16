@@ -194,6 +194,42 @@ def validate_endpoints(raw: str | None, targets: list[str]) -> list[str]:
     return out
 
 
+LOGIN_TYPES = ("auto", "api", "form")
+_FIELD_NAME = re.compile(r"^[A-Za-z0-9_.\-\[\]]{1,100}$")
+
+
+def parse_login(targets: list[str], url: str | None, kind: str | None, user_a: str | None, pass_a: str | None,
+                user_b: str | None = None, pass_b: str | None = None, user_field: str | None = None,
+                pass_field: str | None = None, check_url: str | None = None) -> dict | None:
+    """Username/password login settings for a website scan, or None when no login was entered.
+    The login URL and the logged-in check URL must be on one of the target hosts."""
+    url, user_a, pass_a = (url or "").strip(), (user_a or "").strip(), pass_a or ""
+    user_b, pass_b = (user_b or "").strip(), pass_b or ""
+    if not (url or user_a or pass_a or user_b or pass_b):
+        return None
+    if not url:
+        raise ValidationError("Enter the login URL.")
+    if not user_a or not pass_a:
+        raise ValidationError("Enter user A's username and password for the login.")
+    if bool(user_b) != bool(pass_b):
+        raise ValidationError("Enter both user B's username and password, or neither.")
+    if any(len(x) > 500 for x in (user_a, user_b)) or any(len(x) > 1000 for x in (pass_a, pass_b)):
+        raise ValidationError("The login username or password is too long.")
+    kind = (kind or "auto").strip().lower()
+    if kind not in LOGIN_TYPES:
+        raise ValidationError("Login type must be auto, api or form.")
+    fields = {}
+    for name, val in (("user_field", user_field), ("pass_field", pass_field)):
+        val = (val or "").strip()
+        if val and not _FIELD_NAME.match(val):
+            raise ValidationError("Login field names may contain only letters, digits, _ . - [ ].")
+        fields[name] = val or None
+    login_url = validate_endpoints(url, targets)[0]
+    check = validate_endpoints(check_url, targets)[:1]
+    return {"cfg": {"url": login_url, "type": kind, **fields, "check_url": check[0] if check else None},
+            "a": {"u": user_a, "p": pass_a}, "b": {"u": user_b, "p": pass_b} if user_b else None}
+
+
 # ---------------------------------------------------------------- container images
 
 _IMAGE_RE = re.compile(

@@ -52,6 +52,7 @@ from ..security import assert_public_registry, decrypt_token, parse_image_ref, s
 from . import dast
 from . import infra
 from . import zap as zap_mod
+from . import login as login_mod
 from . import detect as detect_mod
 from .maven_cache import NOT_FOUND, PomCache, link_home, missing_poms
 from .fetch import FetchError, clone, extract_zip, remove_tree, single_top_dir
@@ -557,6 +558,7 @@ def run_scan(scan_id: int) -> None:
     token = None
     auth_a: dict = {}
     auth_b: dict = {}
+    sess_a = sess_b = None
     secret_values_auth: list[str] = []
     registry_creds: dict = {}
     image_info: dict = {}
@@ -602,8 +604,13 @@ def run_scan(scan_id: int) -> None:
                 creds = json.loads(decrypt_token(scan.git_token_enc))
                 auth_a, auth_b = creds.get("a") or {}, creds.get("b") or {}
                 secret_values_auth = [v for h in (auth_a, auth_b) for v in h.values()]
+                login = creds.get("login")
+                if login:
+                    secret_values_auth += [v for who in ("a", "b") for v in (login.get(who) or {}).values() if v]
                 scan.git_token_enc = None  # wiped from the database right away; kept in memory only
                 db.commit()
+            else:
+                login = None
             targets = []
             for u in project.source.splitlines():
                 try:
@@ -612,6 +619,23 @@ def run_scan(scan_id: int) -> None:
                     notes.append(f"Skipped target: {e}")
             if not targets:
                 raise FetchError("None of the targets could be reached. " + " ".join(notes[-5:]))
+            if login:
+                steps.start("fetch", "Logging in")
+                try:
+                    sess_a = login_mod.Session(login["cfg"], login["a"]["u"], login["a"]["p"], targets,
+                                               secret_values_auth, "user A")
+                    auth_a = sess_a.headers()
+                    if login.get("b"):
+                        sess_b = login_mod.Session(login["cfg"], login["b"]["u"], login["b"]["p"], targets,
+                                                   secret_values_auth, "user B")
+                        auth_b = sess_b.headers()
+                except login_mod.LoginError as e:
+                    raise FetchError(str(e))
+                login = None
+                notes.append(f"Logged in at {sess_a.cfg['url']} ({'HTML form' if sess_a.kind_used == 'form' else 'API'}"
+                             f" login) as user A" + (" and user B" if sess_b else "") + "; the session is renewed "
+                             f"every {login_mod.RELOGIN_SECONDS // 60} minutes during the scan. Session header "
+                             f"names: {', '.join(auth_a)}.")
             scan.languages = []
             scan.frameworks = sorted({x for t in targets for x in dast.detect_tech(t.resp)})
             db.commit()
@@ -678,8 +702,10 @@ def run_scan(scan_id: int) -> None:
 
         def run_zap():
             found, detail, zap_notes = zap_mod.run(
-                [t.url for t in targets], [su for su, _ in specs], auth_a, bool(checks.get("zap_active")),
-                budget, skip_covered=bool(checks.get("web")), scan_id=scan.id)
+                [t.url for t in targets], [su for su, _ in specs], (sess_a.headers() if sess_a else auth_a), bool(checks.get("zap_active")),
+                budget, skip_covered=bool(checks.get("web")), scan_id=scan.id,
+                refresh=sess_a.headers if sess_a else None,
+                login_url=sess_a.cfg["url"] if sess_a else None)
             notes.extend(zap_notes)
             return found, detail
 
@@ -703,8 +729,8 @@ def run_scan(scan_id: int) -> None:
             "secrets": lambda: check_secrets(scan_root, out_dir, home, budget(), has_git),
             "iac": lambda: check_iac(scan_root, out_dir, home, budget()),
             "web": lambda: (lambda f: (f, f"{len(f)} issue(s) on {len(targets)} target(s)"))(
-                dast.run_web_checks(targets, budget, auth_a)),
-            "nuclei": lambda: check_nuclei([t.url for t in targets], out_dir, home, budget(), auth_a),
+                dast.run_web_checks(targets, budget, (sess_a.headers() if sess_a else auth_a))),
+            "nuclei": lambda: check_nuclei([t.url for t in targets], out_dir, home, budget(), (sess_a.headers() if sess_a else auth_a)),
             "zap": lambda: run_zap(),
             "tls": lambda: infra.run_tls(targets, out_dir, home, budget, run_tool),
             "ports": lambda: run_ports(),
@@ -713,7 +739,7 @@ def run_scan(scan_id: int) -> None:
                 (scan.options or {}).get("endpoints") or (spec_endpoints + [t.url for t in targets])[:50],
                 {urlsplit(t.url).netloc: t.ip for t in targets},
                 {urlsplit(t.url).netloc: t.verify for t in targets},
-                budget, auth_a, auth_b or None),
+                budget, (sess_a.headers() if sess_a else auth_a), (sess_b.headers() if sess_b else auth_b) or None),
         }
         for key, _label in CHECK_STEPS:
             if not checks.get(key):
@@ -803,6 +829,7 @@ def run_scan(scan_id: int) -> None:
     finally:
         token = None
         auth_a, auth_b, secret_values_auth = {}, {}, []
+        sess_a = sess_b = None
         remove_tree(workdir)
         try:
             scan = db.get(Scan, scan_id)

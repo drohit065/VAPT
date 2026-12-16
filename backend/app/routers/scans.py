@@ -24,6 +24,7 @@ from ..security import (
     encrypt_token,
     project_name_from_url,
     parse_auth_headers,
+    parse_login,
     parse_image_ref,
     target_project_name,
     validate_branch,
@@ -122,6 +123,15 @@ async def create_scan(
     auth_b: str | None = Form(None),
     endpoints: str | None = Form(None),
     spec_url: str | None = Form(None),
+    login_url: str | None = Form(None),
+    login_type: str | None = Form(None),
+    login_user_a: str | None = Form(None),
+    login_pass_a: str | None = Form(None),
+    login_user_b: str | None = Form(None),
+    login_pass_b: str | None = Form(None),
+    login_user_field: str | None = Form(None),
+    login_pass_field: str | None = Form(None),
+    login_check_url: str | None = Form(None),
     image_ref: str | None = Form(None),
     registry_user: str | None = Form(None),
     registry_password: str | None = Form(None),
@@ -179,22 +189,28 @@ async def create_scan(
             headers_b = parse_auth_headers(auth_b)
             eps = validate_endpoints(endpoints, urls)
             specs = validate_endpoints(spec_url, urls)[:3]
+            login = parse_login(urls, login_url, login_type, login_user_a, login_pass_a, login_user_b,
+                                login_pass_b, login_user_field, login_pass_field, login_check_url)
         except (ValidationError, ValueError) as e:
             raise HTTPException(400, str(e) or "Invalid URL")
         if headers_b and not headers_a:
             raise HTTPException(400, "Enter user A's authentication before user B's.")
+        if login and (headers_a or headers_b):
+            raise HTTPException(400, "Use either the username/password login or pasted headers, not both.")
+        has_a = bool(headers_a or login)
+        has_b = bool(headers_b or (login and login["b"]))
         source = "\n".join(urls)
         if len(source) > 1000:
             raise HTTPException(400, "The URLs are too long in total (1000 characters max).")
-        if check_cfg.get("authz") and not headers_a:
+        if check_cfg.get("authz") and not has_a:
             check_cfg["authz"] = False
             notes.append("Access control check skipped: it needs user A's authentication headers.")
             if not any(check_cfg.values()):
                 raise HTTPException(400, "Switch on at least one check.")
         creds_enc = None
-        if headers_a:
+        if has_a:
             try:
-                creds_enc = encrypt_token(json.dumps({"a": headers_a, "b": headers_b}))
+                creds_enc = encrypt_token(json.dumps({"a": headers_a, "b": headers_b, "login": login}))
             except RuntimeError:
                 raise HTTPException(500, "Server is missing TOKEN_ENCRYPTION_KEY; cannot accept credentials.")
         project = _get_or_create_project(db, "url", source, target_project_name(urls))
@@ -202,10 +218,15 @@ async def create_scan(
         if headers_a:
             notes.append("Authenticated scan as user A" + (" with user B for comparison" if headers_b else "")
                          + f" (header names: {', '.join(headers_a)}; values are never stored).")
+        elif login:
+            notes.append("Authenticated scan with a username/password login at " + login["cfg"]["url"]
+                         + " as user A" + (" and user B" if login["b"] else "")
+                         + " (credentials are encrypted while queued and deleted when the scan starts).")
         if check_cfg.get("zap_active"):
             check_cfg["zap"] = True  # the active scan needs ZAP's crawl first
             notes.append("ZAP active scan requested: attack payloads are sent to the targets.")
-        options = {"endpoints": eps, "specs": specs, "auth_a": bool(headers_a), "auth_b": bool(headers_b)}
+        options = {"endpoints": eps, "specs": specs, "auth_a": has_a, "auth_b": has_b,
+                   "login": login["cfg"]["url"] if login else None}
         scan = Scan(project_id=project.id, checks=check_cfg, notes=notes, status="queued",
                     git_token_enc=creds_enc, options=options)
         db.add(scan)

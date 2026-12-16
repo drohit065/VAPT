@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../api.js'
+import LoginFields, { EMPTY_LOGIN, loginPayload } from '../components/LoginFields.jsx'
 
 export default function NewScan() {
   const [meta, setMeta] = useState(null)
@@ -19,6 +20,8 @@ export default function NewScan() {
   const [regUser, setRegUser] = useState('')
   const [regPass, setRegPass] = useState('')
   const [showAuth, setShowAuth] = useState(false)
+  const [authMode, setAuthMode] = useState('login')
+  const [login, setLogin] = useState(EMPTY_LOGIN)
   const [checks, setChecks] = useState({})
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -47,6 +50,11 @@ export default function NewScan() {
       if (!list.length) { setError('Enter at least one URL.'); return }
       if (list.some(t => !/^https?:\/\//i.test(t))) { setError('Every URL must start with http:// or https://'); return }
       if (!authorized) { setError('Confirm that you are authorised to test these targets.'); return }
+      if (authMode === 'login' && (login.login_url.trim() || login.login_user_a.trim())) {
+        if (!login.login_url.trim()) { setError('Enter the login URL.'); return }
+        if (!login.login_user_a.trim() || !login.login_pass_a) { setError("Enter user A's username and password."); return }
+        if (!!login.login_user_b.trim() !== !!login.login_pass_b) { setError("Enter both user B's username and password, or neither."); return }
+      }
     }
     if (mode === 'zip' && meta && file.size > meta.max_upload_mb * 1024 * 1024) {
       setError(`The zip is larger than ${meta.max_upload_mb} MB.`); return
@@ -66,8 +74,12 @@ export default function NewScan() {
     } else if (mode === 'url') {
       form.append('target_urls', targets)
       form.append('authorized', authorized ? 'true' : 'false')
-      if (authA.trim()) form.append('auth_a', authA.trim())
-      if (authB.trim()) form.append('auth_b', authB.trim())
+      if (authMode === 'headers') {
+        if (authA.trim()) form.append('auth_a', authA.trim())
+        if (authB.trim()) form.append('auth_b', authB.trim())
+      } else {
+        for (const [k, v] of Object.entries(loginPayload(login))) form.append(k, v)
+      }
       if (endpoints.trim()) form.append('endpoints', endpoints.trim())
       if (specUrl.trim()) form.append('spec_url', specUrl.trim())
     } else {
@@ -76,7 +88,7 @@ export default function NewScan() {
     setBusy(true)
     try {
       const res = await api('/api/scans', { method: 'POST', form })
-      setToken(''); setAuthA(''); setAuthB(''); setRegPass('')
+      setToken(''); setAuthA(''); setAuthB(''); setRegPass(''); setLogin(EMPTY_LOGIN)
       navigate(`/scans/${res.id}`)
     } catch (err) {
       setError(err.message)
@@ -190,6 +202,15 @@ export default function NewScan() {
                 </button>
                 {showAuth && (
                   <>
+                    <div className="segmented" role="tablist" style={{ margin: '10px 0 4px' }}>
+                      <button type="button" className={authMode === 'login' ? 'on' : ''} aria-selected={authMode === 'login'}
+                              onClick={() => setAuthMode('login')}>Username &amp; password</button>
+                      <button type="button" className={authMode === 'headers' ? 'on' : ''} aria-selected={authMode === 'headers'}
+                              onClick={() => setAuthMode('headers')}>Paste session headers</button>
+                    </div>
+                    {authMode === 'login' ? (
+                      <LoginFields value={login} onChange={setLogin} idPrefix="nl" />
+                    ) : (<>
                     <p className="muted small" style={{ marginTop: 6 }}>
                       Paste request headers of a logged-in session, one per line, e.g.
                       <span className="mono"> Authorization: Bearer eyJ…</span> or
@@ -210,6 +231,7 @@ export default function NewScan() {
                                   value={authB} onChange={e => setAuthB(e.target.value)} />
                       </div>
                     </div>
+                    </>)}
                     <div className="field">
                       <label htmlFor="endpoints">
                         Protected endpoints to compare <span className="muted small">(one per line, paths or full URLs on the

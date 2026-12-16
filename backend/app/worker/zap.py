@@ -72,10 +72,12 @@ def _scope_regex(netloc: str) -> str:
     return rf"^https?://{re.escape(netloc)}(/.*)?$"
 
 
-def _poll(fn, time_left, limit: float, interval: float = 5) -> bool:
-    """Wait until fn() returns True; False when the time is up."""
+def _poll(fn, time_left, limit: float, interval: float = 5, tick=None) -> bool:
+    """Wait until fn() returns True; False when the time is up. tick() runs on every round."""
     end = time.monotonic() + limit
     while True:
+        if tick:
+            tick()
         if fn():
             return True
         if time.monotonic() > end or time_left() < 20:
@@ -132,8 +134,14 @@ def alerts_to_findings(alerts: list[dict], skip_covered: bool) -> list[dict]:
     return out
 
 
+LOGOUT_RE = r"(?i).*(log-?out|sign-?out|log-?off|end-?session).*"
+
+
 def run(targets: list[str], specs: list[str], auth: dict | None, active: bool, time_left,
-        skip_covered: bool, scan_id: int) -> tuple[list[dict], str, list[str]]:
+        skip_covered: bool, scan_id: int, refresh=None, login_url: str | None = None
+        ) -> tuple[list[dict], str, list[str]]:
+    """refresh: returns current session headers (logs in again when the session is old); used to
+    replace the header rules during long crawls. login_url is neither crawled nor attacked."""
     """Returns (findings, detail, notes)."""
     zap = Zap()
     version = zap.wait_ready()
@@ -151,12 +159,48 @@ def run(targets: list[str], specs: list[str], auth: dict | None, active: bool, t
     zap.call("ascan", "action", "setOptionThreadPerHost", Integer="2")
     zap.call("ascan", "action", "setOptionMaxScanDurationInMins",
              Integer=str(max(1, min(20, int((time_left() - 60) // 60)))))
-    try:
-        for i, (name, value) in enumerate((auth or {}).items()):
+    excluded = False
+    current = {"headers": dict(auth or {}), "at": time.monotonic()}
+
+    def set_rules(headers: dict) -> None:
+        for rid in rule_ids:
+            try:
+                zap.call("replacer", "action", "removeRule", description=rid)
+            except ZapError:
+                pass
+        rule_ids.clear()
+        for i, (name, value) in enumerate(headers.items()):
             rid = f"vapt-auth-{scan_id}-{i}"
             zap.call("replacer", "action", "addRule", description=rid, enabled="true", matchType="REQ_HEADER",
                      matchRegex="false", matchString=name, replacement=value, initiators="")
             rule_ids.append(rid)
+
+    def tick() -> None:
+        """Every minute, take the session's current headers (the session logs in again when it is old)."""
+        if not refresh or time.monotonic() - current["at"] < 60:
+            return
+        current["at"] = time.monotonic()
+        try:
+            new = refresh()
+        except Exception as e:  # login failed mid-scan: keep the old session, say so once
+            if "relogin" not in current:
+                current["relogin"] = True
+                notes.append(f"Logging in again during the ZAP scan failed ({str(e)[:150]}); later requests may "
+                             "run without a valid session.")
+            return
+        if new != current["headers"]:
+            current["headers"] = new
+            set_rules(new)
+
+    try:
+        set_rules(current["headers"])
+        if auth:
+            # a logged-in crawl must not log itself out, nor attack the login (account lockout)
+            excluded = True
+            for comp in ("spider", "ascan"):
+                zap.call(comp, "action", "excludeFromScan", regex=LOGOUT_RE)
+                if login_url:
+                    zap.call(comp, "action", "excludeFromScan", regex=re.escape(login_url.split("?")[0]) + ".*")
 
         imported = 0
         for spec in specs:
@@ -176,7 +220,7 @@ def run(targets: list[str], specs: list[str], auth: dict | None, active: bool, t
                 break
             sid = zap.call("spider", "action", "scan", url=t, contextName=ctx, recurse="true").get("scan")
             _poll(lambda: int(zap.call("spider", "view", "status", scanId=sid).get("status", 0)) >= 100,
-                  time_left, 330)
+                  time_left, 330, tick=tick)
             zap.call("spider", "action", "stop", scanId=sid)
         _poll(lambda: int(zap.call("pscan", "view", "recordsToScan").get("recordsToScan", 0)) == 0, time_left, 180)
 
@@ -189,7 +233,7 @@ def run(targets: list[str], specs: list[str], auth: dict | None, active: bool, t
                 aid = zap.call("ascan", "action", "scan", url=start, recurse="true", inScopeOnly="true",
                                contextId=ctx_id).get("scan")
                 done = _poll(lambda: int(zap.call("ascan", "view", "status", scanId=aid).get("status", 0)) >= 100,
-                             time_left, max(60, time_left() - 90), interval=10)
+                             time_left, max(60, time_left() - 90), interval=10, tick=tick)
                 if not done:
                     zap.call("ascan", "action", "stop", scanId=aid)
                     notes.append(f"ZAP active scan of {n} stopped at the time limit; results are partial.")
@@ -207,6 +251,12 @@ def run(targets: list[str], specs: list[str], auth: dict | None, active: bool, t
                     start += 500
         urls = int(zap.call("core", "view", "numberOfMessages", baseurl="").get("numberOfMessages", 0) or 0)
     finally:
+        if excluded:
+            for comp in ("spider", "ascan"):
+                try:
+                    zap.call(comp, "action", "clearExcludedFromScan")
+                except ZapError:
+                    pass
         for rid in rule_ids:
             try:
                 zap.call("replacer", "action", "removeRule", description=rid)
