@@ -42,6 +42,7 @@ CHECKS = {
     "deps": "Vulnerable dependencies (Trivy)",
     "secrets": "Hardcoded secrets (Gitleaks, incl. Git history)",
     "iac": "Docker and Terraform files (Trivy config)",
+    "sonar": "Code quality with SonarQube: bugs, code smells, duplication (adds a few minutes)",
     "web": "Web security checks: headers, TLS, cookies, CORS, exposed files",
     "nuclei": "Known vulnerabilities and misconfigurations (Nuclei templates)",
     "image": "OS and library vulnerabilities, embedded secrets and image misconfigurations (Trivy image)",
@@ -53,11 +54,12 @@ CHECKS = {
     "authz": "Access control: compare no login / user A / user B (needs authentication below)",
     "ai": "AI review (Claude)",
 }
-DEFAULT_CHECKS = {"code": True, "deps": True, "secrets": True, "iac": True,
+DEFAULT_CHECKS = {"code": True, "deps": True, "secrets": True, "iac": True, "sonar": False,
                   "web": True, "nuclei": True, "image": True, "tls": True, "ports": False, "zap": True, "zap_active": False, "authz": True, "ai": False}
 CODE_SOURCES = ["git", "zip"]
 # Which inputs each check applies to.
 CHECK_SOURCES = {"code": CODE_SOURCES, "deps": CODE_SOURCES, "secrets": CODE_SOURCES, "iac": CODE_SOURCES,
+                 "sonar": CODE_SOURCES,
                  "ai": CODE_SOURCES, "web": ["url"], "nuclei": ["url"], "zap": ["url"], "zap_active": ["url"], "tls": ["url"], "ports": ["url"], "image": ["image"],
                  "authz": ["url"]}
 
@@ -75,6 +77,8 @@ def meta(db: Session = Depends(get_db)):
         "ai_model": s.anthropic_model if s.ai_enabled else None,
         "ai_unavailable_reason": None if s.ai_enabled else "ANTHROPIC_API_KEY is not set on the server.",
         "max_upload_mb": s.max_upload_mb,
+        "sonar_available": s.sonar_enabled,
+        "sonar_unavailable_reason": None if s.sonar_enabled else "SonarQube is not set up on this server (SONAR_URL).",
     }
 
 
@@ -90,6 +94,9 @@ def _parse_checks(raw: str | None, source_type: str) -> tuple[dict, list[str]]:
     if checks.get("ai") and not get_settings().ai_enabled:
         checks["ai"] = False
         notes.append("AI review was requested but is disabled: ANTHROPIC_API_KEY is not set.")
+    if checks.get("sonar") and not get_settings().sonar_enabled:
+        checks["sonar"] = False
+        notes.append("SonarQube was requested but is not set up on this server (SONAR_URL is empty).")
     if not any(checks.values()):
         raise HTTPException(400, "Switch on at least one check.")
     return checks, notes
@@ -450,6 +457,25 @@ def get_report_pdf(scan_id: int, request: Request, db: Session = Depends(get_db)
     )
 
 
+@router.get("/scans/{scan_id}/sonar-report.zip")
+def get_sonar_report(scan_id: int, request: Request, db: Session = Depends(get_db),
+                     user: CurrentUser = Depends(require_user)):
+    """SonarQube report files made by CNES Report (Word, Excel, CSV, Markdown) for a scan with the
+    SonarQube check."""
+    from fastapi.responses import FileResponse
+    from ..sonar_files import report_path
+    scan = _completed_scan(db, scan_id)
+    path = report_path(scan.id)
+    if not os.path.isfile(path):
+        raise HTTPException(404, "No SonarQube report for this scan (the SonarQube check did not run or "
+                                 "the report could not be created).")
+    audit(user.username, "export_sonar_report", f"scan {scan.id}", ip=client_ip(request))
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", scan.project.name)[:80] or "project"
+    return FileResponse(path, media_type="application/zip",
+                        filename=f"sonarqube-report-{name}-scan{scan.id}.zip",
+                        headers={"Cache-Control": "no-store"})
+
+
 # ---------------------------------------------------------------- tickets
 
 
@@ -563,6 +589,8 @@ def delete_scan(scan_id: int, request: Request, db: Session = Depends(get_db),
         raise HTTPException(409, "The scan is running; delete it when it has finished.")
     if scan.upload_path and os.path.exists(scan.upload_path):
         os.remove(scan.upload_path)
+    from ..sonar_files import remove_report
+    remove_report(scan.id)
     project = scan.project
     db.delete(scan)
     db.commit()

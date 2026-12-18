@@ -46,7 +46,7 @@ CHECK_LABELS = {"code": "Code and Spring config flaws (Semgrep + built-in)", "de
                 "authz": "Access control comparison", "zap": "OWASP ZAP (crawl, passive)",
                 "zap_active": "OWASP ZAP active scan", "tls": "TLS protocols and ciphers",
                 "ports": "Open ports and services", "image": "Container image (Trivy image)",
-                "ai": "AI review (Claude)"}
+                "ai": "AI review (Claude)", "sonar": "Code quality (SonarQube)"}
 SNIPPET_WIDTH = 100
 MAX_SNIPPET_LINES = 20
 
@@ -205,7 +205,7 @@ def _metadata_section(meta: dict, width: float) -> list:
     tools = meta.get("tools") or {}
     files = meta.get("files") or {}
     rows = []
-    names = {"semgrep": "Semgrep", "trivy": "Trivy", "gitleaks": "Gitleaks"}
+    names = {"semgrep": "Semgrep", "trivy": "Trivy", "gitleaks": "Gitleaks", "sonarqube": "SonarQube"}
     versions = ", ".join(f"{names[k]} {tools[k]}" for k in names if tools.get(k))
     if versions:
         rows.append(("Scanner versions", versions))
@@ -233,6 +233,72 @@ def _metadata_section(meta: dict, width: float) -> list:
                            ("VALIGN", (0, 0), (-1, -1), "TOP"),
                            ("TOPPADDING", (0, 0), (-1, -1), 2.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5)]))
     return [Paragraph("Scan metadata", S["h2"]), t]
+
+
+SONAR_SEV = {"BLOCKER": "Critical", "CRITICAL": "High", "HIGH": "High", "MAJOR": "Medium", "MEDIUM": "Medium",
+             "MINOR": "Low", "LOW": "Low", "INFO": "Info"}
+SONAR_TYPE = {"BUG": "Bug", "VULNERABILITY": "Vulnerability", "CODE_SMELL": "Code smell"}
+SONAR_RATING = {"1.0": "A", "2.0": "B", "3.0": "C", "4.0": "D", "5.0": "E"}
+
+
+def _num(v) -> str:
+    try:
+        return f"{int(float(v)):,}"
+    except (TypeError, ValueError):
+        return "-"
+
+
+def _sonar_section(sonar: dict, width: float) -> list:
+    """Appendix: SonarQube code-quality results (kept apart from the security findings)."""
+    m, c = sonar.get("measures") or {}, sonar.get("counts") or {}
+
+    def rated(label, count, rating):
+        r = SONAR_RATING.get(rating or "")
+        return (label, _num(count) + (f"  (rating {r})" if r else ""))
+    rows = [rated("Bugs", c.get("BUG", m.get("bugs", 0)), m.get("reliability_rating")),
+            rated("Vulnerabilities", c.get("VULNERABILITY", m.get("vulnerabilities", 0)), m.get("security_rating")),
+            rated("Code smells", c.get("CODE_SMELL", m.get("code_smells", 0)), m.get("sqale_rating")),
+            ("Security hotspots to review", _num((sonar.get("hotspots") or {}).get("total", 0)))]
+    if m.get("sqale_index") is not None:
+        rows.append(("Estimated effort to fix code smells", f"about {_num(float(m['sqale_index']) / 60)} hours"))
+    if m.get("duplicated_lines_density") is not None:
+        rows.append(("Duplicated lines", f"{m['duplicated_lines_density']}%"))
+    if m.get("ncloc") is not None:
+        rows.append(("Lines of code", _num(m["ncloc"])))
+    summary = Table([[_p(k, "cell"), _p(v, "cell")] for k, v in rows], colWidths=[60 * mm, width - 60 * mm])
+    summary.setStyle(TableStyle([("LINEBELOW", (0, 0), (-1, -1), 0.4, BORDER), ("TEXTCOLOR", (0, 0), (0, -1), MUTED),
+                                 ("TOPPADDING", (0, 0), (-1, -1), 2.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5)]))
+    out = [PageBreak(), Paragraph("Code quality (SonarQube)", S["h1"]),
+           _p(f"{sonar.get('profile') or 'Default'} rule set, SonarQube {sonar.get('server_version') or ''}. "
+              "Code quality (bugs, code smells, duplication) is reported here, apart from the security findings. "
+              "SonarQube vulnerabilities not already found by other checks are included in the findings above. "
+              "Ratings run from A (best) to E (worst).", "small"), Spacer(1, 2 * mm), summary]
+    if sonar.get("truncated"):
+        out.append(_p(f"SonarQube returns at most 10,000 issues: the rule list covers the first 10,000 of "
+                      f"{_num(sonar.get('total'))}.", "small"))
+    groups = sonar.get("rules") or []
+    if groups:
+        head = [Paragraph(f"<b>{h}</b>", S["cell"]) for h in ("Severity", "Rule", "Type", "Issues")]
+        body = []
+        for g in groups:
+            locs = ", ".join(g.get("locations", [])[:3]) + (" ..." if g.get("count", 0) > 3 else "")
+            body.append([_sev_cell(SONAR_SEV.get(g.get("severity"), "Info")),
+                         _p(f"{g.get('name') or g['rule']}\n{g['rule']}: {locs}", "cell"),
+                         _p(SONAR_TYPE.get(g.get("type"), g.get("type") or ""), "cell"),
+                         _num(g.get("count"))])
+        t = Table([head] + body, colWidths=[20 * mm, width - 20 * mm - 26 * mm - 16 * mm, 26 * mm, 16 * mm],
+                  repeatRows=1)
+        t.setStyle(TableStyle([("LINEBELOW", (0, 0), (-1, -1), 0.4, BORDER), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                               ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#F1F3F6")),
+                               ("ALIGN", (3, 0), (3, -1), "RIGHT"), ("FONTSIZE", (3, 1), (3, -1), 8.5),
+                               ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]))
+        out += [Paragraph("Issues by rule", S["h2"]), t]
+    hs = (sonar.get("hotspots") or {}).get("groups") or []
+    if hs:
+        out += [Paragraph("Security hotspots to review", S["h2"])]
+        out += [_p(f"- [{h.get('probability', '').title()}] {h.get('count')}x {h.get('message', '')} "
+                   f"({(h.get('locations') or [''])[0]})", "small") for h in hs]
+    return out
 
 
 def _iso(value: str):
@@ -408,6 +474,8 @@ def build_pdf(scan: dict, findings: list[dict]) -> bytes:
                   PageBreak(), Paragraph("Findings in detail", S["h1"])]
         for i, f in enumerate(findings, 1):
             story += _finding_block(i, f, width)
+    if (meta or {}).get("sonar"):
+        story += _sonar_section(meta["sonar"], width)
 
     doc.build(story, onFirstPage=footer, onLaterPages=footer)
     return buf.getvalue()

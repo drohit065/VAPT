@@ -18,6 +18,7 @@ x-backend-env: &backend-env
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
   ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-5-5}
   APP_URL: ${APP_URL:-}
+  SONAR_URL: ${SONAR_URL:-}
 
 services:
   db:
@@ -71,12 +72,17 @@ services:
       ZAP_URL: http://zap:8090
       APP_URL: ${APP_URL:-}
       ZAP_API_KEY: ${ZAP_API_KEY:-}
+      # Optional SonarQube code-quality check (see the sonarqube service and README).
+      SONAR_URL: ${SONAR_URL:-}
+      SONAR_ADMIN_PASSWORD: ${SONAR_ADMIN_PASSWORD:-}
+      SONAR_TOKEN: ${SONAR_TOKEN:-}
+      SONAR_PROFILE: ${SONAR_PROFILE:-comprehensive}
     volumes:
       - uploads:/data/uploads
       - scanner-cache:/cache
     tmpfs:
       - /tmp
-    networks: [default, scan]
+    networks: [default, scan, sonar]
     depends_on:
       db:
         condition: service_healthy
@@ -111,6 +117,53 @@ services:
       start_period: 120s
       retries: 3
     networks: [scan]
+
+  # Optional SonarQube (code quality: bugs, code smells, duplication). Started only with the 'sonar'
+  # profile (COMPOSE_PROFILES=sonar in .env). Needs ~3-4 GB RAM and vm.max_map_count>=262144 on the
+  # host. Only the worker can reach it (internal 'sonar' network, no published port, no internet).
+  sonarqube:
+    image: sonarqube:26.12.0.136340-community
+    profiles: [sonar]
+    restart: unless-stopped
+    environment:
+      SONAR_JDBC_URL: jdbc:postgresql://sonar-db:5432/sonar
+      SONAR_JDBC_USERNAME: sonar
+      SONAR_JDBC_PASSWORD: ${SONAR_DB_PASSWORD:-}
+      SONAR_TELEMETRY_ENABLE: "false"
+    volumes:
+      - sonar-data:/opt/sonarqube/data
+      - sonar-extensions:/opt/sonarqube/extensions
+      - sonar-logs:/opt/sonarqube/logs
+    ulimits:
+      nofile: { soft: 131072, hard: 131072 }
+      nproc: 8192
+    healthcheck:
+      test: ["CMD-SHELL", "grep -q 'SonarQube is operational' /opt/sonarqube/logs/sonar.log 2>/dev/null || exit 1"]
+      interval: 30s
+      timeout: 10s
+      start_period: 300s
+      retries: 10
+    networks: [sonar]
+    depends_on:
+      sonar-db:
+        condition: service_healthy
+
+  sonar-db:
+    image: postgres:16-alpine
+    profiles: [sonar]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: sonar
+      POSTGRES_PASSWORD: ${SONAR_DB_PASSWORD:-}
+      POSTGRES_DB: sonar
+    volumes:
+      - sonar-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sonar -d sonar"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [sonar]
 
   # Nightly database backup at 02:30 UTC into ./backups (gzip, BACKUP_KEEP_DAYS retention, default 14).
   # Restore (README): gunzip -c backups/vapt-DATE.sql.gz | docker compose exec -T db psql -U <user> -d <db>
@@ -160,7 +213,13 @@ volumes:
   pgdata:
   uploads:
   scanner-cache:
+  sonar-data:
+  sonar-extensions:
+  sonar-logs:
+  sonar-pgdata:
 
 networks:
   default:
   scan:
+  sonar:
+    internal: true

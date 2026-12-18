@@ -33,6 +33,37 @@ RUN if command -v nmap >/dev/null 2>&1; then echo "nmap present"; else \
  && apt-get -o Acquire::Retries=5 install -y --no-install-recommends nmap \
  && rm -rf /var/lib/apt/lists/*; fi
 
+# SonarScanner CLI with its bundled Java runtime, for the optional SonarQube check. Pinned version,
+# checked against the published SHA-256 (python unzips: the slim base image has no unzip).
+ARG TARGETARCH
+ARG SONAR_SCANNER_VERSION=8.5.0.16571
+RUN set -e; V=${SONAR_SCANNER_VERSION}; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) A=x64; SHA=62a200079f5ed38682e59ce5fb507f75b7a3c8dd672cfaf647be15a2406422cd ;; \
+      arm64) A=aarch64; SHA=7f6e2d95375765edcf02f370185f5d5976da55b3f8f3ef594d46f207abefb9d8 ;; \
+      *) echo "unsupported arch ${TARGETARCH}"; exit 1 ;; \
+    esac; \
+    python -c "import sys,urllib.request; urllib.request.urlretrieve(sys.argv[1], '/tmp/ss.zip')" \
+      "https://binaries.sonarsource.com/Distribution/sonar-scanner-cli/sonar-scanner-cli-$V-linux-$A.zip"; \
+    echo "$SHA  /tmp/ss.zip" | sha256sum -c -; \
+    python -m zipfile -e /tmp/ss.zip /opt; rm /tmp/ss.zip; \
+    mv /opt/sonar-scanner-$V-linux-$A /opt/sonar-scanner; \
+    chmod -R a+rX /opt/sonar-scanner; \
+    find /opt/sonar-scanner/bin /opt/sonar-scanner/jre/bin -type f -exec chmod 755 {} +; \
+    find /opt/sonar-scanner/jre/lib -type f \( -name jspawnhelper -o -name jexec \) -exec chmod 755 {} +; \
+    ln -s /opt/sonar-scanner/bin/sonar-scanner /usr/local/bin/sonar-scanner
+
+# CNES Report (sonar-cnes-report): exports SonarQube results as Word, Excel, CSV and Markdown files.
+# Pinned version, checked against the SHA-256 published with the GitHub release.
+ARG CNES_REPORT_VERSION=5.0.5
+ARG CNES_REPORT_SHA256=9c81c6e2a32144c21b4e1db84a87207175ff225d97ca2498411fd647c070c116
+RUN set -e; mkdir -p /opt/cnes-report; \
+    python -c "import sys,urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])" \
+      "https://github.com/cnescatlab/sonar-cnes-report/releases/download/${CNES_REPORT_VERSION}/sonar-cnes-report-${CNES_REPORT_VERSION}.jar" \
+      /opt/cnes-report/sonar-cnes-report.jar; \
+    echo "${CNES_REPORT_SHA256}  /opt/cnes-report/sonar-cnes-report.jar" | sha256sum -c -; \
+    chmod -R a+rX /opt/cnes-report
+
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir --progress-bar off --retries 10 --timeout 120 -r requirements.txt
@@ -41,7 +72,7 @@ RUN chmod 755 app/worker/askpass.sh
 
 # Scans run as an unprivileged user.
 RUN useradd --uid 10001 --create-home vapt \
- && mkdir -p /work /cache/trivy /data/uploads \
+ && mkdir -p /work /cache/trivy /cache/sonar /data/uploads \
  && chown -R vapt /work /cache /data
 USER vapt
 

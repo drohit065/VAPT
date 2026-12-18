@@ -29,6 +29,7 @@ class Settings(BaseSettings):
 
     anthropic_api_key: str = ""
     anthropic_model: str = "claude-sonnet-5-5"
+    sonar_url: str = ""
 
     def validate_api_settings(self) -> None:
         problems = []
@@ -51,6 +52,10 @@ class Settings(BaseSettings):
     @property
     def ai_enabled(self) -> bool:
         return bool(self.anthropic_api_key.strip())
+
+    @property
+    def sonar_enabled(self) -> bool:
+        return bool(self.sonar_url.strip())
 
 
 @lru_cache

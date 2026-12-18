@@ -52,6 +52,7 @@ from ..security import assert_public_registry, decrypt_token, parse_image_ref, s
 from . import dast
 from . import infra
 from . import zap as zap_mod
+from . import sonar as sonar_mod
 from . import login as login_mod
 from . import detect as detect_mod
 from .maven_cache import NOT_FOUND, PomCache, link_home, missing_poms
@@ -67,6 +68,7 @@ CHECK_STEPS = [
     ("deps", "Vulnerable dependencies (Trivy)"),
     ("secrets", "Hardcoded secrets (Gitleaks + config files)"),
     ("iac", "Docker and Terraform files (Trivy config)"),
+    ("sonar", "Code quality (SonarQube)"),
     ("web", "Web security checks (headers, TLS, cookies, CORS, exposed files)"),
     ("nuclei", "Known vulnerabilities and misconfigurations (Nuclei)"),
     ("image", "Container image: vulnerabilities, secrets, misconfigurations (Trivy image)"),
@@ -189,6 +191,10 @@ def tool_versions(checks: dict, home: str) -> dict:
         rulesets.append("Semgrep Registry 'auto' ruleset (rules for the detected languages, fetched at scan time)")
         rulesets.append(f"VAPT built-in: {len(SPRING_SETTINGS)} Spring Boot settings, {len(JAVA_RULES)} Spring "
                         "Security code rules")
+    if checks.get("sonar"):
+        from .sonar import profile_tier
+        rulesets.append(f"SonarQube Community Build built-in 'Sonar way {profile_tier()}' rule sets (bugs, "
+                        "code smells, vulnerabilities, security hotspots)")
     from ..severity_policy import OVERRIDES
     rulesets.append(f"VAPT severity policy: {len(OVERRIDES)} overrides of scanner defaults")
     return {"tools": tools, "rulesets": rulesets}
@@ -728,6 +734,8 @@ def run_scan(scan_id: int) -> None:
             "deps": lambda: check_deps(scan_root, out_dir, home, budget(), notes),
             "secrets": lambda: check_secrets(scan_root, out_dir, home, budget(), has_git),
             "iac": lambda: check_iac(scan_root, out_dir, home, budget()),
+            "sonar": lambda: sonar_mod.run(scan.id, scan.project.name, scan_root, out_dir, home, budget, run_tool,
+                                           all_findings, meta, notes),
             "web": lambda: (lambda f: (f, f"{len(f)} issue(s) on {len(targets)} target(s)"))(
                 dast.run_web_checks(targets, budget, (sess_a.headers() if sess_a else auth_a))),
             "nuclei": lambda: check_nuclei([t.url for t in targets], out_dir, home, budget(), (sess_a.headers() if sess_a else auth_a)),
@@ -783,6 +791,7 @@ def run_scan(scan_id: int) -> None:
             if is_secret_finding(f):
                 annotate_line_secret(f, list(secrets))
         redact_findings(all_findings, {**secrets, **{v: "REDACTED" for v in secret_values_auth if v}})
+        sonar_mod.redact(meta.get("sonar"), {**secrets, **{v: "REDACTED" for v in secret_values_auth if v}})
         secrets = []
         raw_count = len(all_findings)
         final = group_findings(dedupe(all_findings), scan_root)

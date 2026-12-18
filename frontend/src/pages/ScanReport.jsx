@@ -4,6 +4,7 @@ import { api } from '../api.js'
 import { can } from '../components/Layout.jsx'
 import LoginFields, { EMPTY_LOGIN, loginPayload } from '../components/LoginFields.jsx'
 import { CountChips, SEVERITIES, SevBadge, SeverityBar, fmtTime } from '../components/Severity.jsx'
+import SonarCard from '../components/SonarCard.jsx'
 
 const CHECK_LABELS = {
   code: 'Code flaws',
@@ -17,6 +18,7 @@ const CHECK_LABELS = {
   tls: 'TLS',
   ports: 'Open ports',
   image: 'Container image',
+  sonar: 'SonarQube',
 }
 
 const FENCE = '```'
@@ -490,8 +492,9 @@ export default function ScanReport() {
   async function exportAs(kind) {
     setBusy(kind); setDlError('')
     try {
-      const path = kind === 'pdf' ? `/api/scans/${id}/report.pdf` : `/api/scans/${id}/export.${kind}`
-      await download(path, `vapt-scan${id}.${kind}`)
+      const path = kind === 'pdf' ? `/api/scans/${id}/report.pdf`
+        : kind === 'sonar' ? `/api/scans/${id}/sonar-report.zip` : `/api/scans/${id}/export.${kind}`
+      await download(path, kind === 'sonar' ? `sonarqube-report-scan${id}.zip` : `vapt-scan${id}.${kind}`)
     } catch (e) {
       setDlError(e.message)
     } finally {
@@ -583,6 +586,12 @@ export default function ScanReport() {
                       title="SARIF 2.1.0 for GitHub code scanning, Azure DevOps, IDEs">
                 {busy === 'sarif' ? 'Exporting…' : 'SARIF'}
               </button>
+              {scan.meta?.sonar?.report_zip && (
+                <button type="button" className="btn secondary" onClick={() => exportAs('sonar')} disabled={!!busy}
+                        title="SonarQube report made with CNES Report: Word report, Excel and CSV issue lists, Markdown">
+                  {busy === 'sonar' ? 'Preparing…' : 'SonarQube report'}
+                </button>
+              )}
               <button type="button" className="btn" onClick={() => exportAs('pdf')} disabled={!!busy}>
                 {busy === 'pdf' ? 'Preparing PDF…' : 'Download PDF'}
               </button>
@@ -661,6 +670,7 @@ export default function ScanReport() {
         <div className="info">{scan.notes.map((n, i) => <div key={i}>{n}</div>)}</div>
       )}
       <MetaCard meta={scan.meta} />
+      <SonarCard sonar={scan.meta?.sonar} busy={busy === 'sonar'} onDownload={() => exportAs('sonar')} />
 
       <div className="card">
         <div className="report-filters">

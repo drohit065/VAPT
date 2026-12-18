@@ -262,12 +262,12 @@ export default function NewScan() {
           <h2>Checks</h2>
           {!meta && <div className="muted">Loading…</div>}
           {visible.map(c => {
-            const disabled = c.key === 'ai' && !meta.ai_available
+            const disabled = (c.key === 'ai' && !meta.ai_available) || (c.key === 'sonar' && !meta.sonar_available)
             return (
               <label key={c.key} className={`switch-row${disabled ? ' disabled' : ''}${c.key === 'zap_active' ? ' risky' : ''}`}>
                 <span>
                   <span className="switch-label">{c.label}</span>
-                  {disabled && <span className="small muted switch-help">Unavailable: {meta.ai_unavailable_reason}</span>}
+                  {disabled && <span className="small muted switch-help">Unavailable: {c.key === 'sonar' ? meta.sonar_unavailable_reason : meta.ai_unavailable_reason}</span>}
                   {c.key === 'ai' && meta.ai_available && (
                     <span className="small muted switch-help">Sends findings and related code to the Claude API ({meta.ai_model}).</span>
                   )}

@@ -129,9 +129,11 @@ def delete_project(project_id: int, request: Request, db: Session = Depends(get_
         raise HTTPException(404, "Project not found")
     if any(s.status == "running" for s in p.scans):
         raise HTTPException(409, "A scan of this project is running; delete it when the scan has finished.")
+    from ..sonar_files import remove_report
     for s in p.scans:
         if s.upload_path and os.path.exists(s.upload_path):
             os.remove(s.upload_path)
+        remove_report(s.id)
     name, n = p.name, len(p.scans)
     db.delete(p)
     db.commit()

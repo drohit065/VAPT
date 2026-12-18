@@ -159,6 +159,7 @@ Set at least `ADMIN_USERNAME`, a **strong** `ADMIN_PASSWORD` (16+ random charact
 | `TRUSTED_PROXY_CIDR` | setup B: the VPC CIDR of the ALB (e.g. `10.0.0.0/16`) so login rate limiting and the audit log see real client IPs |
 | `HTTP_PORT` | setups B / C if not 80 |
 | `ANTHROPIC_API_KEY` | only for the (optional) AI review |
+| `COMPOSE_PROFILES=sonar`, `SONAR_URL`, `SONAR_ADMIN_PASSWORD`, `SONAR_DB_PASSWORD` | only for the (optional) SonarQube code-quality check, see [SonarQube](#sonarqube-optional-code-quality) |
 
 The backend refuses to start while placeholder values are still in place. Keep `TOKEN_ENCRYPTION_KEY`
 safe and unchanged: it decrypts stored webhook URLs, ticketing tokens and saved schedule credentials.
@@ -248,6 +249,50 @@ for n in vapt_default vapt_scan; do
 done
 ```
 (Not persistent across reboots / Docker restarts unless you save the rules, e.g. with `iptables-services`.)
+
+### SonarQube (optional code quality)
+
+An extra **Code quality with SonarQube** check (off by default on each scan) reports bugs, code smells,
+duplication and SonarQube's own security rules for Git and zip scans. Results get their own
+"Code quality" section in the report and PDF; only SonarQube vulnerabilities that no other check
+found are added to the security findings. Each such scan also offers **SonarQube report (zip)**: the
+standard SonarQube report files made with [CNES Report](https://github.com/cnescatlab/sonar-cnes-report)
+(Word analysis report, Excel and CSV issue lists, Markdown, rule-set configuration). These are
+SonarQube's own output, so issue messages are not masked the way the VAPT report is. It runs SonarQube
+Community Build in two extra containers
+(`sonarqube` + its own `sonar-db`), started only with the `sonar` compose profile, on an internal
+network that only the worker can reach (no published port, no internet).
+
+Requirements: about **3-4 GB of free RAM** and, on the host (Elasticsearch inside SonarQube needs it):
+
+```bash
+sudo sysctl -w vm.max_map_count=262144
+echo 'vm.max_map_count=262144' | sudo tee /etc/sysctl.d/99-sonarqube.conf
+```
+
+Add to `.env`:
+
+```bash
+COMPOSE_PROFILES=sonar
+SONAR_URL=http://sonarqube:9000
+# 12+ characters with upper and lower case letters, a digit and a special character
+SONAR_ADMIN_PASSWORD=<e.g. Sq-$(openssl rand -hex 12)-aA1!>
+SONAR_DB_PASSWORD=<openssl rand -hex 16>
+# Optional rule set: comprehensive (default, closest to the classic "Sonar way"), extended or core
+SONAR_PROFILE=comprehensive
+```
+
+Then `docker compose up -d --build`. SonarQube needs 2-5 minutes to start the first time; the worker
+changes its default `admin`/`admin` password to `SONAR_ADMIN_PASSWORD` on first use. Each scan
+uses a short-lived token that is revoked afterwards, and the SonarQube project (which holds a copy
+of the code) is deleted once the results are read, so no code stays on the SonarQube server.
+
+To use an existing SonarQube server instead, leave out `COMPOSE_PROFILES`, set `SONAR_URL` to its
+address and `SONAR_TOKEN` to a user token with permission to create and delete projects; the
+server's default rule set is used then.
+
+Notes: zip uploads contain no compiled code, so the few Java rules that need it (e.g. possible
+NullPointerException) do not run; each scan with SonarQube takes a few minutes longer.
 
 ### 6. Backups
 
