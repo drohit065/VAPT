@@ -479,9 +479,9 @@ a.stat:hover { border-color: #b9c3d3; }
 .check-row > span { flex: 1; min-width: 0; }
 
 @media (max-width: 760px) {
-  /* Settings tabs: one scrollable row instead of wrapping */
-  .tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-  .tabs button { white-space: nowrap; flex: none; }
+  /* Settings tabs: wrap onto a second line on phones (a hidden-scrollbar row looked cut off) */
+  .tabs { flex-wrap: wrap; row-gap: 0; }
+  .tabs button { white-space: nowrap; flex: none; padding: 8px 10px; }
 }
 @media (max-width: 520px) {
   /* Segmented controls: even 2-column grid instead of ragged wrapping */
@@ -787,3 +787,7 @@ html[data-ui="dark"] .login-wrap { --teal: var(--a-btn); --teal-dark: var(--a-bt
 .http-token-ok { display: flex; gap: 8px; align-items: flex-start; margin-top: 8px; padding: 8px 12px;
   border: 1px solid #e6b85c; background: rgba(230, 184, 92, .12); border-radius: 8px; font-size: 13px; line-height: 1.45; cursor: pointer; }
 .http-token-ok input { margin-top: 3px; flex: none; width: auto; }
+
+/* Server / IP project badge */
+.type-badge.t-host { background: #eceafd; color: #4b3bb5; }
+html[data-ui="dark"] .type-badge.t-host { background: rgba(150,135,255,.16); color: #c3b9ff; }

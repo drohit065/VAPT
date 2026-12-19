@@ -457,7 +457,7 @@ function MetaCard({ meta }) {
 }
 
 function naFor(type) {
-  return type === 'zip' ? 'N/A (zip upload)' : type === 'url' ? 'N/A (live URL scan)' : '—'
+  return type === 'zip' ? 'N/A (zip upload)' : type === 'url' ? 'N/A (live URL scan)' : type === 'host' ? 'N/A (server scan)' : '—'
 }
 
 export default function ScanReport() {

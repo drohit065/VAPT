@@ -150,3 +150,38 @@ async def test_ticketing(db: Session = Depends(get_db), _: CurrentUser = Depends
         return {"ok": True, "message": await run_in_threadpool(test_connection, cfg, secrets)}
     except (TicketError, ValidationError, OSError) as e:
         return {"ok": False, "message": str(e)[:300]}
+
+
+# ---------------------------------------------------------------- Server / IP scans: allowed private ranges
+
+import ipaddress  # noqa: E402
+
+from .. import hostscan  # noqa: E402
+
+
+class HostScanIn(BaseModel):
+    private_ranges: list[str] = Field(default_factory=list, max_length=50)
+
+
+@router.get("/host-scan")
+def get_host_scan(db: Session = Depends(get_db), _: CurrentUser = Depends(admin_only)):
+    cfg, _s = load(db, "host_scan")
+    return {"private_ranges": cfg.get("private_ranges") or [],
+            "scanner_networks": [str(n) for n in hostscan.own_networks()]}
+
+
+@router.put("/host-scan")
+def put_host_scan(body: HostScanIn, request: Request, db: Session = Depends(get_db),
+                  me: CurrentUser = Depends(admin_only)):
+    try:
+        ranges = hostscan.parse_ranges(body.private_ranges)
+    except ValidationError as e:
+        raise HTTPException(400, str(e))
+    own = hostscan.own_networks()
+    clash = [r for r in ranges if any(ipaddress.ip_network(r).overlaps(n) for n in own)]
+    if clash:
+        raise HTTPException(400, f"{clash[0]} overlaps the scanner's own internal Docker network "
+                                 f"({', '.join(str(n) for n in own)}). Allow only your real server networks.")
+    save(db, "host_scan", {"private_ranges": ranges}, {})
+    audit(me.username, "settings_changed", "host_scan", {"private_ranges": ranges}, client_ip(request))
+    return {"private_ranges": ranges, "scanner_networks": [str(n) for n in own]}

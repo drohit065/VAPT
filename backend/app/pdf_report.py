@@ -46,7 +46,10 @@ CHECK_LABELS = {"code": "Code and Spring config flaws (Semgrep + built-in)", "de
                 "authz": "Access control comparison", "zap": "OWASP ZAP (crawl, passive)",
                 "zap_active": "OWASP ZAP active scan", "tls": "TLS protocols and ciphers",
                 "ports": "Open ports and services", "image": "Container image (Trivy image)",
-                "ai": "AI review (Claude)", "sonar": "Code quality (SonarQube)"}
+                "ai": "AI review (Claude)", "sonar": "Code quality (SonarQube)",
+                "host_ports": "Open ports and services (nmap)", "host_tls": "TLS on every TLS port (nmap)",
+                "host_nuclei": "Network services (Nuclei network templates)",
+                "openvas": "Network vulnerability scan (OpenVAS)"}
 SNIPPET_WIDTH = 100
 MAX_SNIPPET_LINES = 20
 
@@ -416,7 +419,7 @@ def build_pdf(scan: dict, findings: list[dict]) -> bytes:
     checks = ", ".join(CHECK_LABELS.get(k, k) for k, v in (scan.get("checks") or {}).items() if v) or "-"
     meta = scan.get("meta") or {}
     stype = project.get("source_type")
-    na = {"zip": "N/A (zip upload)", "url": "N/A (live URL scan)"}.get(stype)
+    na = {"zip": "N/A (zip upload)", "url": "N/A (live URL scan)", "host": "N/A (server scan)"}.get(stype)
     branch = scan.get("branch") or na or "-"
     commit = (scan.get("commit_sha") or "")[:12] or na or "-"
     history = {"git": "Scanned (full history)", "zip": "Not scanned: a zip upload has no Git history"}.get(stype)

@@ -142,6 +142,10 @@ CHECK_DEFAULTS = {
     "image": (A06,
               "Vulnerable or misconfigured components in the image can be exploited once a container runs from it.",
               "Rebuild the image on an updated base image and upgrade the affected packages."),
+    "openvas": (A06,
+                "The server runs software with a publicly known vulnerability or an insecure configuration "
+                "that attackers detect and exploit with automated tools.",
+                "Install the vendor update or apply the configuration change in the resolution, then re-scan."),
     "nuclei": (A05,
                "The running service matches a known vulnerability or misconfiguration pattern that attackers scan for automatically.",
                "Apply the vendor fix or configuration change referenced in the finding, then re-scan."),

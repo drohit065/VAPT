@@ -8,7 +8,7 @@ from sqlalchemy import select
 from .models import Project, Scan
 
 SCHEDULES = ("none", "daily", "weekly")
-RESCHEDULABLE = ("git", "url", "image")  # zip uploads have no source to fetch again
+RESCHEDULABLE = ("git", "url", "image", "host")  # zip uploads have no source to fetch again
 
 
 def next_run(schedule: str, hour: int, now: datetime | None = None, weekday: int | None = None) -> datetime | None:

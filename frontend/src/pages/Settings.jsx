@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom'
 import { api } from '../api.js'
 import Integrations from './settings/Integrations.jsx'
 import ApiKeys from './settings/ApiKeys.jsx'
+import ServerScans from './settings/ServerScans.jsx'
 
 function SecretField({ id, label, configured, value, onChange, onClear, placeholder, type = 'password' }) {
   return (
@@ -136,6 +137,7 @@ function Notifications() {
 const TABS = [
   { key: 'notifications', label: 'Notifications', el: <Notifications /> },
   { key: 'integrations', label: 'Ticketing', el: <Integrations /> },
+  { key: 'server-scans', label: 'Server scans', el: <ServerScans /> },
   { key: 'api-keys', label: 'API keys & CI/CD', el: <ApiKeys /> },
 ]
 

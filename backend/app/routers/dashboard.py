@@ -15,7 +15,7 @@ router = APIRouter(prefix="/api/dashboard", tags=["dashboard"], dependencies=[De
 WEIGHT = {"Critical": 10, "High": 5, "Medium": 2, "Low": 1}
 CHECK_NAMES = {"code": "Code flaws", "deps": "Dependencies", "secrets": "Secrets", "iac": "Docker / Terraform",
                "web": "Web checks", "nuclei": "Known CVEs (Nuclei)", "zap": "OWASP ZAP", "authz": "Access control",
-               "tls": "TLS", "ports": "Open ports", "image": "Container image"}
+               "tls": "TLS", "ports": "Open ports", "image": "Container image", "openvas": "Server vulnerabilities (OpenVAS)"}
 
 
 def _aware(dt):

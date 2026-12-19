@@ -19,6 +19,7 @@ x-backend-env: &backend-env
   ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-5-5}
   APP_URL: ${APP_URL:-}
   SONAR_URL: ${SONAR_URL:-}
+  COMPOSE_PROFILES: ${COMPOSE_PROFILES:-}
 
 services:
   db:
@@ -57,7 +58,7 @@ services:
         PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.12-slim}
     restart: unless-stopped
     # The worker gets only what it needs: no admin password or JWT secret.
-    environment:
+    environment: &worker-env
       TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY}
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -83,6 +84,32 @@ services:
     tmpfs:
       - /tmp
     networks: [default, scan, sonar]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Second worker that runs only Server / IP scans, so an hour-long OpenVAS scan never holds up code,
+  # website or image scans. Same image; it reaches OpenVAS (gvmd) only through its Unix socket.
+  worker-host:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.worker
+      args:
+        PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.12-slim}
+    restart: unless-stopped
+    environment:
+      <<: *worker-env
+      WORKER_QUEUE: host
+      HOST_SCAN_TIMEOUT_SECONDS: ${HOST_SCAN_TIMEOUT_SECONDS:-10800}
+      GVMD_SOCKET: /run/gvmd/gvmd.sock
+      OPENVAS_USERNAME: admin
+      OPENVAS_PASSWORD: ${OPENVAS_PASSWORD:-admin}
+    volumes:
+      - scanner-cache:/cache
+      - openvas-gvmd-socket:/run/gvmd
+    tmpfs:
+      - /tmp
+    networks: [default, openvas]
     depends_on:
       db:
         condition: service_healthy
@@ -209,6 +236,173 @@ services:
     depends_on:
       - backend
 
+  # ---------------------------------------------------------------- OpenVAS (optional, profile "openvas")
+  # Greenbone Community Edition without its web UI: only worker-host talks to gvmd, through a Unix
+  # socket on a shared volume. Nothing is published on the host. First start: the feed data is copied
+  # and loaded, which takes 1-2 hours before scans can run. Needs ~4-6 GB RAM and ~10 GB disk.
+  ov-vulnerability-tests:
+    image: registry.community.greenbone.net/community/vulnerability-tests
+    profiles: [openvas]
+    environment: { FEED_RELEASE: "24.10", KEEP_ALIVE: 1 }
+    volumes: [openvas-vt:/mnt]
+    networks: [openvas]
+  ov-notus-data:
+    image: registry.community.greenbone.net/community/notus-data
+    profiles: [openvas]
+    environment: { KEEP_ALIVE: 1 }
+    volumes: [openvas-notus:/mnt]
+    networks: [openvas]
+  ov-scap-data:
+    image: registry.community.greenbone.net/community/scap-data
+    profiles: [openvas]
+    environment: { KEEP_ALIVE: 1 }
+    volumes: [openvas-scap:/mnt]
+    networks: [openvas]
+  ov-cert-bund-data:
+    image: registry.community.greenbone.net/community/cert-bund-data
+    profiles: [openvas]
+    environment: { KEEP_ALIVE: 1 }
+    volumes: [openvas-cert:/mnt]
+    networks: [openvas]
+  ov-dfn-cert-data:
+    image: registry.community.greenbone.net/community/dfn-cert-data
+    profiles: [openvas]
+    environment: { KEEP_ALIVE: 1 }
+    volumes: [openvas-cert:/mnt]
+    networks: [openvas]
+    depends_on: { ov-cert-bund-data: { condition: service_healthy } }
+  ov-data-objects:
+    image: registry.community.greenbone.net/community/data-objects
+    profiles: [openvas]
+    environment: { FEED_RELEASE: "24.10", KEEP_ALIVE: 1 }
+    volumes: [openvas-data-objects:/mnt]
+    networks: [openvas]
+  ov-report-formats:
+    image: registry.community.greenbone.net/community/report-formats
+    profiles: [openvas]
+    environment: { FEED_RELEASE: "24.10", KEEP_ALIVE: 1 }
+    volumes: [openvas-data-objects:/mnt]
+    networks: [openvas]
+    depends_on: { ov-data-objects: { condition: service_healthy } }
+  ov-gpg-data:
+    image: registry.community.greenbone.net/community/gpg-data
+    profiles: [openvas]
+    volumes: [openvas-gpg:/mnt]
+    networks: [openvas]
+  ov-redis:
+    image: registry.community.greenbone.net/community/redis-server
+    profiles: [openvas]
+    restart: unless-stopped
+    volumes: [openvas-redis-socket:/run/redis/]
+    networks: [openvas]
+  ov-pg-gvm-migrator:
+    image: registry.community.greenbone.net/community/pg-gvm-migrator:stable
+    profiles: [openvas]
+    restart: "no"
+    volumes:
+      - openvas-psql-data:/var/lib/postgresql
+      - openvas-psql-socket:/var/run/postgresql
+    networks: [openvas]
+  ov-pg-gvm:
+    image: registry.community.greenbone.net/community/pg-gvm:stable
+    profiles: [openvas]
+    restart: unless-stopped
+    volumes:
+      - openvas-psql-data:/var/lib/postgresql
+      - openvas-psql-socket:/var/run/postgresql
+    networks: [openvas]
+    depends_on: { ov-pg-gvm-migrator: { condition: service_completed_successfully } }
+  ov-gvmd:
+    image: registry.community.greenbone.net/community/gvmd:stable
+    profiles: [openvas]
+    restart: unless-stopped
+    environment:
+      # Admin user created on first start (gvmd listens only on its Unix socket, never on the network).
+      # To change it later: docker compose exec -u gvmd ov-gvmd gvmd --user=admin --new-password=...
+      PASSWORD: ${OPENVAS_PASSWORD:-admin}
+    volumes:
+      - openvas-gvmd-data:/var/lib/gvm
+      - openvas-scap:/var/lib/gvm/scap-data/
+      - openvas-cert:/var/lib/gvm/cert-data
+      - openvas-data-objects:/var/lib/gvm/data-objects/gvmd
+      - openvas-vt:/var/lib/openvas/plugins
+      - openvas-psql-data:/var/lib/postgresql
+      - openvas-gvmd-socket:/run/gvmd
+      - openvas-ospd-socket:/run/ospd
+      - openvas-psql-socket:/var/run/postgresql
+    networks: [openvas]
+    depends_on:
+      ov-pg-gvm: { condition: service_started }
+      ov-scap-data: { condition: service_healthy }
+      ov-cert-bund-data: { condition: service_healthy }
+      ov-dfn-cert-data: { condition: service_healthy }
+      ov-data-objects: { condition: service_healthy }
+      ov-report-formats: { condition: service_healthy }
+  ov-configure-openvas:
+    image: registry.community.greenbone.net/community/openvas-scanner:stable
+    profiles: [openvas]
+    restart: "no"
+    volumes:
+      - openvas-config:/mnt
+      - openvas-log:/var/log/openvas
+    command:
+      - /bin/sh
+      - -c
+      - |
+        printf "table_driven_lsc = yes\nopenvasd_server = http://openvasd:80\n" > /mnt/openvas.conf
+        sed "s/127/128/" /etc/openvas/openvas_log.conf | sed 's/gvm/openvas/' > /mnt/openvas_log.conf
+        chmod 644 /mnt/openvas.conf
+        chmod 644 /mnt/openvas_log.conf
+        touch /var/log/openvas/openvas.log
+        chmod 666 /var/log/openvas/openvas.log
+    networks: [openvas]
+  ov-openvasd:
+    image: registry.community.greenbone.net/community/openvas-scanner:stable
+    profiles: [openvas]
+    restart: unless-stopped
+    environment:
+      OPENVASD_MODE: service_notus
+      GNUPGHOME: /etc/openvas/gnupg
+      LISTENING: 0.0.0.0:80
+    volumes:
+      - openvas-config:/etc/openvas
+      - openvas-log:/var/log/openvas
+      - openvas-gpg:/etc/openvas/gnupg
+      - openvas-notus:/var/lib/notus
+    networks:
+      openvas:
+        aliases: [openvasd]
+    depends_on:
+      ov-vulnerability-tests: { condition: service_healthy }
+      ov-notus-data: { condition: service_healthy }
+      ov-configure-openvas: { condition: service_completed_successfully }
+      ov-gpg-data: { condition: service_completed_successfully }
+  # The scanner itself. It sends the scan traffic, so it needs outbound network access and raw sockets.
+  ov-ospd-openvas:
+    image: registry.community.greenbone.net/community/ospd-openvas:stable
+    profiles: [openvas]
+    restart: unless-stopped
+    hostname: ospd-openvas.local
+    cap_add: [NET_ADMIN, NET_RAW]
+    security_opt: ["seccomp=unconfined", "apparmor=unconfined"]
+    command: ["ospd-openvas", "-f", "--config", "/etc/gvm/ospd-openvas.conf",
+              "--notus-feed-dir", "/var/lib/notus/advisories", "-m", "666"]
+    volumes:
+      - openvas-gpg:/etc/openvas/gnupg
+      - openvas-vt:/var/lib/openvas/plugins
+      - openvas-notus:/var/lib/notus
+      - openvas-ospd-socket:/run/ospd
+      - openvas-redis-socket:/run/redis/
+      - openvas-config:/etc/openvas/
+      - openvas-log:/var/log/openvas
+    networks: [openvas]
+    depends_on:
+      ov-redis: { condition: service_started }
+      ov-gpg-data: { condition: service_completed_successfully }
+      ov-configure-openvas: { condition: service_completed_successfully }
+      ov-vulnerability-tests: { condition: service_healthy }
+      ov-notus-data: { condition: service_healthy }
+
 volumes:
   pgdata:
   uploads:
@@ -217,9 +411,24 @@ volumes:
   sonar-extensions:
   sonar-logs:
   sonar-pgdata:
+  openvas-vt:
+  openvas-notus:
+  openvas-scap:
+  openvas-cert:
+  openvas-data-objects:
+  openvas-gpg:
+  openvas-redis-socket:
+  openvas-psql-data:
+  openvas-psql-socket:
+  openvas-gvmd-data:
+  openvas-gvmd-socket:
+  openvas-ospd-socket:
+  openvas-config:
+  openvas-log:
 
 networks:
   default:
   scan:
   sonar:
     internal: true
+  openvas:

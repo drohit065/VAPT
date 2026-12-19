@@ -34,6 +34,8 @@ from ..security import (
     validate_targets,
 )
 from ..findings_mgmt import STATUSES, open_counts
+from .. import hostscan
+from ..settings_store import load as load_setting
 from ..summary import scan_brief
 
 router = APIRouter(prefix="/api", tags=["scans"], dependencies=[Depends(require_user)])
@@ -53,16 +55,23 @@ CHECKS = {
     "zap_active": "OWASP ZAP active scan: sends attack payloads (SQL injection, XSS, path traversal...). "
                   "Staging only; can create data or trigger alerts",
     "authz": "Access control: compare no login / user A / user B (needs authentication below)",
+    "host_ports": "Open ports and services: ~1,300 TCP ports incl. databases, remote access, Docker, Kubernetes (nmap)",
+    "host_tls": "TLS protocols and cipher suites on every TLS port found (nmap)",
+    "host_nuclei": "Known vulnerabilities and misconfigurations in network services (Nuclei network templates)",
+    "openvas": "Full network vulnerability scan: missing patches and known CVEs on all TCP ports (OpenVAS, "
+               "can take 30-90 minutes per server)",
     "ai": "AI review (Claude)",
 }
 DEFAULT_CHECKS = {"code": True, "deps": True, "secrets": True, "iac": True, "sonar": False,
-                  "web": True, "nuclei": True, "image": True, "tls": True, "ports": False, "zap": True, "zap_active": False, "authz": True, "ai": False}
+                  "web": True, "nuclei": True, "image": True, "tls": True, "ports": False, "zap": True, "zap_active": False, "authz": True, "ai": False,
+                  "host_ports": True, "host_tls": True, "host_nuclei": True, "openvas": True}
 CODE_SOURCES = ["git", "zip"]
 # Which inputs each check applies to.
 CHECK_SOURCES = {"code": CODE_SOURCES, "deps": CODE_SOURCES, "secrets": CODE_SOURCES, "iac": CODE_SOURCES,
                  "sonar": CODE_SOURCES,
                  "ai": CODE_SOURCES, "web": ["url"], "nuclei": ["url"], "zap": ["url"], "zap_active": ["url"], "tls": ["url"], "ports": ["url"], "image": ["image"],
-                 "authz": ["url"]}
+                 "authz": ["url"], "host_ports": ["host"], "host_tls": ["host"], "host_nuclei": ["host"],
+                 "openvas": ["host"]}
 
 
 @router.get("/meta")
@@ -72,7 +81,8 @@ def meta(db: Session = Depends(get_db)):
     ticketing = db.get(AppSetting, "ticketing")
     return {
         "ticketing": (ticketing.value or {}).get("provider", "none") if ticketing else "none",
-        "checks": [{"key": k, "label": v, "default": DEFAULT_CHECKS[k], "sources": CHECK_SOURCES[k]}
+        "checks": [{"key": k, "label": v, "sources": CHECK_SOURCES[k],
+                    "default": DEFAULT_CHECKS[k] and (k != "openvas" or s.openvas_enabled)}
                    for k, v in CHECKS.items()],
         "ai_available": s.ai_enabled,
         "ai_model": s.anthropic_model if s.ai_enabled else None,
@@ -80,6 +90,11 @@ def meta(db: Session = Depends(get_db)):
         "max_upload_mb": s.max_upload_mb,
         "sonar_available": s.sonar_enabled,
         "sonar_unavailable_reason": None if s.sonar_enabled else "SonarQube is not set up on this server (SONAR_URL).",
+        "openvas_available": s.openvas_enabled,
+        "openvas_unavailable_reason": None if s.openvas_enabled else
+        "OpenVAS is not set up on this server (add 'openvas' to COMPOSE_PROFILES).",
+        "host_private_ranges": (load_setting(db, "host_scan")[0] or {}).get("private_ranges") or [],
+        "host_max_addresses": hostscan.MAX_ADDRESSES,
     }
 
 
@@ -95,6 +110,10 @@ def _parse_checks(raw: str | None, source_type: str) -> tuple[dict, list[str]]:
     if checks.get("ai") and not get_settings().ai_enabled:
         checks["ai"] = False
         notes.append("AI review was requested but is disabled: ANTHROPIC_API_KEY is not set.")
+    if checks.get("openvas") and not get_settings().openvas_enabled:
+        checks["openvas"] = False
+        if data.get("openvas"):  # explicitly asked for, not just the default
+            notes.append("OpenVAS was requested but is not set up on this server.")
     if checks.get("sonar") and not get_settings().sonar_enabled:
         checks["sonar"] = False
         notes.append("SonarQube was requested but is not set up on this server (SONAR_URL is empty).")
@@ -142,6 +161,7 @@ async def create_scan(
     login_pass_field: str | None = Form(None),
     login_check_url: str | None = Form(None),
     image_ref: str | None = Form(None),
+    target_hosts: str | None = Form(None),
     registry_user: str | None = Form(None),
     registry_password: str | None = Form(None),
     checks: str | None = Form(None),
@@ -158,9 +178,32 @@ async def create_scan(
               {"source_type": project.source_type, "checks": [k for k, v in (scan.checks or {}).items() if v]},
               ip, db=db)
         return {"id": scan.id, "project_id": project.id}
-    if source_type not in ("git", "zip", "url", "image"):
-        raise HTTPException(400, "source_type must be 'git', 'zip', 'url' or 'image'")
+    if source_type not in ("git", "zip", "url", "image", "host"):
+        raise HTTPException(400, "source_type must be 'git', 'zip', 'url', 'image' or 'host'")
     check_cfg, notes = _parse_checks(checks, source_type)
+
+    if source_type == "host":
+        if (authorized or "").lower() not in ("true", "1", "yes", "on"):
+            raise HTTPException(400, "Confirm that you own these servers or have permission to test them.")
+        ranges = (load_setting(db, "host_scan")[0] or {}).get("private_ranges") or []
+        try:
+            entries = hostscan.parse_targets(target_hosts)
+            addrs = await run_in_threadpool(hostscan.resolve_targets, entries, ranges, hostscan.own_networks())
+        except (ValidationError, ValueError) as e:
+            raise HTTPException(400, str(e) or "Invalid target")
+        source = "\n".join(entries)
+        if len(source) > 1000:
+            raise HTTPException(400, "The target list is too long (1000 characters max).")
+        project = _get_or_create_project(db, "host", source, hostscan.project_name(entries))
+        notes.append("The operator confirmed being authorised to test these servers.")
+        priv = [a["ip"] for a in addrs if a["private"]]
+        if priv:
+            notes.append(f"{len(priv)} private address(es) allowed by the admin's Server scan ranges.")
+        scan = Scan(project_id=project.id, checks=check_cfg, notes=notes, status="queued",
+                    options={"addresses": len(addrs)})
+        db.add(scan)
+        db.commit()
+        return created(scan, project)
 
     if source_type == "image":
         try:

@@ -17,9 +17,43 @@ services:
   worker:
     security_opt: ["seccomp=unconfined", "no-new-privileges:true"]
     cap_drop: [ALL]
+  worker-host:
+    security_opt: ["seccomp=unconfined", "no-new-privileges:true"]
+    cap_drop: [ALL]
   zap:
     security_opt: ["seccomp=unconfined", "no-new-privileges:true"]
     cap_drop: [ALL]
   sonarqube:
     security_opt: ["seccomp=unconfined", "no-new-privileges:true"]
     cap_drop: [ALL]
+  # OpenVAS (profile "openvas"): Greenbone's Debian-based images hit the same seccomp problem. Their
+  # databases switch users at start-up, so they keep their default capabilities (ospd-openvas already
+  # runs with seccomp unconfined in docker-compose.yml). No effect unless the openvas profile is enabled.
+  ov-vulnerability-tests:
+    security_opt: ["seccomp=unconfined"]
+  ov-notus-data:
+    security_opt: ["seccomp=unconfined"]
+  ov-scap-data:
+    security_opt: ["seccomp=unconfined"]
+  ov-cert-bund-data:
+    security_opt: ["seccomp=unconfined"]
+  ov-dfn-cert-data:
+    security_opt: ["seccomp=unconfined"]
+  ov-data-objects:
+    security_opt: ["seccomp=unconfined"]
+  ov-report-formats:
+    security_opt: ["seccomp=unconfined"]
+  ov-gpg-data:
+    security_opt: ["seccomp=unconfined"]
+  ov-redis:
+    security_opt: ["seccomp=unconfined"]
+  ov-pg-gvm-migrator:
+    security_opt: ["seccomp=unconfined"]
+  ov-pg-gvm:
+    security_opt: ["seccomp=unconfined"]
+  ov-gvmd:
+    security_opt: ["seccomp=unconfined"]
+  ov-configure-openvas:
+    security_opt: ["seccomp=unconfined"]
+  ov-openvasd:
+    security_opt: ["seccomp=unconfined"]

@@ -229,3 +229,39 @@ def test_dashboard_and_deletion(client):
     assert client.delete(f"/api/projects/{pid}", headers=admin).status_code == 200
     assert client.get(f"/api/projects/{pid}", headers=admin).status_code == 404
     client.delete(f"/api/users/{viewer['id']}", headers=admin)
+
+
+def test_api_host_scan_and_allow_list(client, monkeypatch):
+    import ipaddress
+
+    from app import hostscan
+    tok = client.post("/api/auth/login", json={"username": "admin", "password": "builtin-admin-password-123"})
+    h = {"Authorization": f"Bearer {tok.json()['access_token']}"}
+    monkeypatch.setattr(hostscan, "own_networks", lambda *a: [ipaddress.ip_network("172.18.0.0/16")])
+    meta = client.get("/api/meta", headers=h).json()
+    keys = {c["key"]: c["sources"] for c in meta["checks"]}
+    assert keys["openvas"] == ["host"] and keys["host_ports"] == ["host"]
+    assert meta["openvas_available"] is False and meta["host_private_ranges"] == []
+
+    form = {"source_type": "host", "target_hosts": "8.8.8.8", "checks": '{"host_ports": true}'}
+    assert "permission" in client.post("/api/scans", headers=h, data=form).json()["detail"]
+    form["authorized"] = "true"
+    r = client.post("/api/scans", headers=h, data=form)
+    assert r.status_code == 200, r.text
+
+    form["target_hosts"] = "10.0.1.5"
+    assert "Settings" in client.post("/api/scans", headers=h, data=form).json()["detail"]
+    bad = client.put("/api/settings/host-scan", headers=h, json={"private_ranges": ["172.18.5.0/24"]})
+    assert bad.status_code == 400 and "own internal Docker network" in bad.json()["detail"]
+    ok = client.put("/api/settings/host-scan", headers=h, json={"private_ranges": ["10.0.1.0/24"]})
+    assert ok.json()["private_ranges"] == ["10.0.1.0/24"]
+    assert client.post("/api/scans", headers=h, data=form).status_code == 200
+    assert client.get("/api/meta", headers=h).json()["host_private_ranges"] == ["10.0.1.0/24"]
+
+    form["target_hosts"] = "169.254.169.254"
+    assert client.post("/api/scans", headers=h, data=form).status_code == 400
+    # OpenVAS requested while not set up: switched off with a note, other checks still run
+    form.update(target_hosts="8.8.4.4", checks='{"openvas": true, "host_ports": true}')
+    sid = client.post("/api/scans", headers=h, data=form).json()["id"]
+    scan = client.get(f"/api/scans/{sid}", headers=h).json()
+    assert scan["checks"].get("openvas") is False

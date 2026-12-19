@@ -54,6 +54,9 @@ from . import infra
 from . import zap as zap_mod
 from . import sonar as sonar_mod
 from . import login as login_mod
+from . import openvas as openvas_mod
+from .. import hostscan
+from ..settings_store import load as load_setting
 from . import detect as detect_mod
 from .maven_cache import NOT_FOUND, PomCache, link_home, missing_poms
 from .fetch import FetchError, clone, extract_zip, remove_tree, single_top_dir
@@ -76,6 +79,10 @@ CHECK_STEPS = [
     ("ports", "Open ports and exposed services (nmap)"),
     ("zap", "OWASP ZAP: crawl, passive scan and OpenAPI import"),
     ("authz", "Access control (no login / user A / user B)"),
+    ("host_ports", "Open ports and services (nmap)"),
+    ("host_tls", "TLS protocols and ciphers on every TLS port (nmap)"),
+    ("host_nuclei", "Known vulnerabilities and misconfigurations (Nuclei network templates)"),
+    ("openvas", "Network vulnerability scan (OpenVAS)"),
     ("ai", "AI review (Claude)"),
 ]
 NUCLEI_TEMPLATES = os.path.join(CACHE_DIR, "nuclei-templates")
@@ -100,6 +107,11 @@ class Steps:
     def start(self, key, detail=None):
         s = self._get(key)
         s.update(status="running", started_at=now(), detail=detail)
+        self._save()
+
+    def update(self, key, detail):
+        """Progress text for a running step (keeps its start time)."""
+        self._get(key)["detail"] = detail
         self._save()
 
     def finish(self, key, status="done", detail=None):
@@ -495,7 +507,7 @@ def ensure_nuclei_templates(out_dir, home, budget) -> str:
     raise RuntimeError(f"Could not download Nuclei templates: {err}")
 
 
-def check_nuclei(urls, out_dir, home, budget, auth: dict | None = None):
+def check_nuclei(urls, out_dir, home, budget, auth: dict | None = None, protocols: str = "http,ssl"):
     started = time.monotonic()
     note = ensure_nuclei_templates(out_dir, home, budget)
     budget -= time.monotonic() - started
@@ -504,7 +516,7 @@ def check_nuclei(urls, out_dir, home, budget, auth: dict | None = None):
         fh.write("\n".join(urls) + "\n")
     out = os.path.join(out_dir, "nuclei.jsonl")
     cmd = ["nuclei", "-l", targets, "-t", NUCLEI_TEMPLATES,
-           "-pt", "http,ssl",                     # web templates only: no network/code/file/headless
+           "-pt", protocols,                      # web: http,ssl; servers: tcp,ssl,javascript. Never code/file/headless
            "-s", "low,medium,high,critical",
            "-etags", "dos,fuzz,intrusive,bruteforce,brute-force,osint,headless",
            "-ni",                                 # no interactsh: never call out to third-party OAST servers
@@ -568,21 +580,26 @@ def run_scan(scan_id: int) -> None:
     secret_values_auth: list[str] = []
     registry_creds: dict = {}
     image_info: dict = {}
-    deadline = time.monotonic() + s.scan_timeout_seconds
+    nonlocal_deadline = [time.monotonic() + s.scan_timeout_seconds]  # host scans get a longer limit below
+    host_addrs: list[dict] = []
+    inventory: dict = {}
     steps = Steps(db, scan)
     notes = list(scan.notes or [])
     meta: dict = {"files": {}, "warnings": []}
 
     def budget():
-        return deadline - time.monotonic()
+        return nonlocal_deadline[0] - time.monotonic()
 
     try:
         checks = scan.checks or {}
         is_url = scan.project.source_type == "url"
         is_image = scan.project.source_type == "image"
-        no_source = is_url or is_image  # nothing is downloaded to disk for these
+        is_host = scan.project.source_type == "host"
+        no_source = is_url or is_image or is_host  # nothing is downloaded to disk for these
+        if is_host:
+            nonlocal_deadline[0] = time.monotonic() + s.host_scan_timeout_seconds
         plan = [("fetch", "Connecting to targets" if is_url else "Checking image reference" if is_image
-                 else "Fetching code")]
+                 else "Resolving targets" if is_host else "Fetching code")]
         if not no_source:
             plan.append(("detect", "Detecting languages and frameworks"))
         plan += [(k, l) for k, l in CHECK_STEPS if checks.get(k)]
@@ -657,6 +674,20 @@ def run_scan(scan_id: int) -> None:
             if specs:
                 detail += f"; {len(specs)} OpenAPI spec(s) found"
             steps.finish("fetch", detail=detail[:500])
+        elif is_host:
+            steps.start("fetch", "Resolving and checking target addresses")
+            ranges = (load_setting(db, "host_scan")[0] or {}).get("private_ranges") or []
+            entries = [e for e in project.source.splitlines() if e.strip()]
+            try:
+                host_addrs = hostscan.resolve_targets(entries, ranges, hostscan.own_networks())
+            except hostscan.ValidationError as e:
+                raise FetchError(str(e))
+            scan.languages, scan.frameworks = [], []
+            db.commit()
+            scan_root, has_git = None, False
+            priv = sum(1 for a in host_addrs if a["private"])
+            steps.finish("fetch", detail=f"{len(host_addrs)} address(es)" + (f", {priv} private" if priv else "")
+                         + ": " + ", ".join(a["ip"] for a in host_addrs[:8]) + (" …" if len(host_addrs) > 8 else ""))
         elif is_image:
             steps.start("fetch", "Validating image reference and registry")
             image_info = parse_image_ref(project.source)
@@ -726,6 +757,25 @@ def run_scan(scan_id: int) -> None:
             db.commit()
             return found, detail
 
+        def run_host_ports():
+            found, detail, port_notes, inv = infra.run_host_ports(host_addrs, out_dir, home, budget, run_tool)
+            inventory.update(inv)
+            notes.extend(port_notes)
+            return found, detail
+
+        def run_host_nuclei():
+            targets_n = [a["ip"] if ":" not in a["ip"] else f"[{a['ip']}]" for a in host_addrs]
+            for ip, ports in inventory.items():
+                host = f"[{ip}]" if ":" in ip else ip
+                targets_n += [f"{host}:{p['port']}" for p in ports]
+            return check_nuclei(targets_n, out_dir, home, budget(), None, protocols="tcp,ssl,javascript")
+
+        def run_openvas():
+            found, detail, ov_notes = openvas_mod.run(scan.id, host_addrs, budget,
+                                                      progress=lambda d: steps.update("openvas", d))
+            notes.extend(ov_notes)
+            return found, detail
+
         def run_ports():
             found, detail, port_notes = infra.run_ports(targets, out_dir, home, budget, run_tool)
             notes.extend(port_notes)
@@ -744,6 +794,10 @@ def run_scan(scan_id: int) -> None:
             "tls": lambda: infra.run_tls(targets, out_dir, home, budget, run_tool),
             "ports": lambda: run_ports(),
             "image": lambda: run_image(),
+            "host_ports": lambda: run_host_ports(),
+            "host_tls": lambda: infra.run_host_tls(host_addrs, inventory, out_dir, home, budget, run_tool),
+            "host_nuclei": lambda: run_host_nuclei(),
+            "openvas": lambda: run_openvas(),
             "authz": lambda: dast.run_authz(
                 (scan.options or {}).get("endpoints") or (spec_endpoints + [t.url for t in targets])[:50],
                 {urlsplit(t.url).netloc: t.ip for t in targets},

@@ -12,6 +12,7 @@ export default function NewScan() {
   const [httpTokenOk, setHttpTokenOk] = useState(false)
   const [file, setFile] = useState(null)
   const [targets, setTargets] = useState('')
+  const [hosts, setHosts] = useState('')
   const [authorized, setAuthorized] = useState(false)
   const [authA, setAuthA] = useState('')
   const [authB, setAuthB] = useState('')
@@ -62,13 +63,20 @@ export default function NewScan() {
         if (!!login.login_user_b.trim() !== !!login.login_pass_b) { setError("Enter both user B's username and password, or neither."); return }
       }
     }
+    if (mode === 'host') {
+      if (!hosts.trim()) { setError('Enter at least one IP address, range or host name.'); return }
+      if (/:\/\//.test(hosts)) { setError('Enter IP addresses or host names without http:// (use Website / API for URLs).'); return }
+      if (!authorized) { setError('Confirm that you are authorised to test these servers.'); return }
+    }
     if (mode === 'zip' && meta && file.size > meta.max_upload_mb * 1024 * 1024) {
       setError(`The zip is larger than ${meta.max_upload_mb} MB.`); return
     }
     const form = new FormData()
     form.append('source_type', mode)
+    const unavailable = k => (k === 'ai' && !meta.ai_available) || (k === 'sonar' && !meta.sonar_available)
+      || (k === 'openvas' && !meta.openvas_available)
     form.append('checks', JSON.stringify(Object.fromEntries(
-      Object.entries(checks).filter(([k]) => visibleKeys.includes(k)))))
+      Object.entries(checks).filter(([k]) => visibleKeys.includes(k)).map(([k, v]) => [k, v && !unavailable(k)]))))
     if (mode === 'git') {
       form.append('repo_url', url.trim())
       if (branch.trim()) form.append('branch', branch.trim())
@@ -78,6 +86,9 @@ export default function NewScan() {
       form.append('image_ref', imageRef.trim())
       if (regUser.trim()) form.append('registry_user', regUser.trim())
       if (regPass.trim()) form.append('registry_password', regPass.trim())
+    } else if (mode === 'host') {
+      form.append('target_hosts', hosts)
+      form.append('authorized', authorized ? 'true' : 'false')
     } else if (mode === 'url') {
       form.append('target_urls', targets)
       form.append('authorized', authorized ? 'true' : 'false')
@@ -114,6 +125,8 @@ export default function NewScan() {
           <div className="muted">
             {mode === 'url'
               ? 'Live targets receive ordinary HTTP requests from the scanner. Nothing is changed on the target.'
+              : mode === 'host'
+              ? 'Servers are scanned over the network for open ports, weak TLS and known vulnerabilities. Nothing is changed on them.'
               : 'Code is cloned or unzipped into a temporary folder, read by the scanners, then deleted. It is never built, run or changed.'}
           </div>
         </div>
@@ -127,6 +140,7 @@ export default function NewScan() {
             <button type="button" role="tab" aria-selected={mode === 'zip'} className={mode === 'zip' ? 'on' : ''} onClick={() => setMode('zip')}>Zip upload</button>
             <button type="button" role="tab" aria-selected={mode === 'url'} className={mode === 'url' ? 'on' : ''} onClick={() => setMode('url')}>Website / API</button>
             <button type="button" role="tab" aria-selected={mode === 'image'} className={mode === 'image' ? 'on' : ''} onClick={() => setMode('image')}>Container image</button>
+            <button type="button" role="tab" aria-selected={mode === 'host'} className={mode === 'host' ? 'on' : ''} onClick={() => setMode('host')}>Server / IP</button>
           </div>
 
           {mode === 'git' ? (
@@ -157,6 +171,28 @@ export default function NewScan() {
                   <span>This server only supports http://. Send the token over http:// anyway (it is not encrypted in transit; use a read-only token).</span>
                 </label>
               )}
+            </>
+          ) : mode === 'host' ? (
+            <>
+              <div className="field">
+                <label htmlFor="hosts">
+                  Servers <span className="muted small">(IP addresses, ranges up to /24 or host names; one per line, up to {meta?.host_max_addresses ?? 64} addresses)</span>
+                </label>
+                <textarea id="hosts" className="mono" rows={4} spellCheck={false}
+                          placeholder={'203.0.113.10\nserver.example.com\n10.0.1.0/28'}
+                          value={hosts} onChange={e => setHosts(e.target.value)} />
+              </div>
+              <label className="consent">
+                <input type="checkbox" checked={authorized} onChange={e => setAuthorized(e.target.checked)} />
+                <span>I own these servers or have written permission to security-test them.</span>
+              </label>
+              <p className="muted small" style={{ margin: '8px 0 0' }}>
+                Public addresses can always be scanned.{' '}
+                {meta?.host_private_ranges?.length
+                  ? <>Private addresses are allowed only in: <span className="mono">{meta.host_private_ranges.join(', ')}</span>.</>
+                  : <>Private / internal addresses are blocked until an admin allows their range in Settings → Server scans.</>}
+                {' '}Brute-force and denial-of-service tests are excluded. A full OpenVAS scan can take 30–90 minutes per server.
+              </p>
             </>
           ) : mode === 'image' ? (
             <>
@@ -276,11 +312,13 @@ export default function NewScan() {
           {!meta && <div className="muted">Loading…</div>}
           {visible.map(c => {
             const disabled = (c.key === 'ai' && !meta.ai_available) || (c.key === 'sonar' && !meta.sonar_available)
+              || (c.key === 'openvas' && !meta.openvas_available)
             return (
               <label key={c.key} className={`switch-row${disabled ? ' disabled' : ''}${c.key === 'zap_active' ? ' risky' : ''}`}>
                 <span>
                   <span className="switch-label">{c.label}</span>
-                  {disabled && <span className="small muted switch-help">Unavailable: {c.key === 'sonar' ? meta.sonar_unavailable_reason : meta.ai_unavailable_reason}</span>}
+                  {disabled && <span className="small muted switch-help">Unavailable: {c.key === 'sonar' ? meta.sonar_unavailable_reason
+                    : c.key === 'openvas' ? meta.openvas_unavailable_reason : meta.ai_unavailable_reason}</span>}
                   {c.key === 'ai' && meta.ai_available && (
                     <span className="small muted switch-help">Sends findings and related code to the Claude API ({meta.ai_model}).</span>
                   )}

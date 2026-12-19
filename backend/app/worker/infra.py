@@ -67,8 +67,11 @@ def behind_cdn(headers: list[tuple[str, str]]) -> str | None:
 
 def parse_ports_xml(xml_text: str) -> list[dict]:
     """Open TCP ports from nmap -oX output: [{port, service, product, version, extrainfo}]."""
+    return _open_ports(ET.fromstring(xml_text))
+
+
+def _open_ports(root) -> list[dict]:
     out = []
-    root = ET.fromstring(xml_text)
     for port in root.iter("port"):
         state = port.find("state")
         if port.get("protocol") != "tcp" or state is None or state.get("state") != "open":
@@ -80,25 +83,29 @@ def parse_ports_xml(xml_text: str) -> list[dict]:
             "product": (svc.get("product") if svc is not None else "") or "",
             "version": (svc.get("version") if svc is not None else "") or "",
             "extrainfo": (svc.get("extrainfo") if svc is not None else "") or "",
+            "tunnel": (svc.get("tunnel") if svc is not None else "") or "",
         })
     return out
 
 
-def port_findings(host: str, ip: str, ports: list[dict], expected: set[int]) -> list[dict]:
+def port_findings(host: str, ip: str, ports: list[dict], expected: set[int], private: bool = False) -> list[dict]:
     out = []
+    reach = "the internal network" if private else "the internet"
     for p in ports:
         n = p["port"]
         if n in expected or n in WEB_PORTS and n not in RISKY_PORTS:
             continue
         banner = " ".join(x for x in (p["product"], p["version"], p["extrainfo"]) if x).strip()
         evidence = f"{ip}:{n}/tcp open  {p['service'] or '?'}" + (f"  ({banner})" if banner else "")
-        where = f"{host} ({ip}):{n}/tcp"
+        where = f"{ip}:{n}/tcp" if host == ip else f"{host} ({ip}):{n}/tcp"
         if n in RISKY_PORTS:
             name, sev, why = RISKY_PORTS[n]
-            title = f"{name} port {n} is open to the internet"
+            title = f"{name} port {n} is open to {reach}"
+            if private and sev in ("High", "Critical") and n not in (2375, 2379):
+                sev = "Medium"  # reachable only from inside the network
         else:
             name, sev = (p["service"] or "unknown service"), "Low"
-            why = "A port that is not part of the website is reachable from the internet."
+            why = f"An open port that may not need to be reachable from {reach}."
             title = f"Unexpected open port {n} ({name})"
         out.append(make_finding(
             severity=sev, title=title, file_path=where, line=None, snippet=evidence,
@@ -231,3 +238,85 @@ def run_ports(targets, out_dir, home, budget, run_tool) -> tuple[list[dict], str
             notes.append(f"Open TCP ports on {host} ({ip}): " + (", ".join(str(p["port"]) for p in ports) or "none"))
     detail = f"{len(findings)} issue(s) on {scanned} host(s)" if scanned else "No hosts scanned"
     return findings, detail, notes
+
+
+# ---------------------------------------------------------------- Server / IP scans
+
+
+def _by_ip(xml_text: str) -> dict[str, list[dict]]:
+    """nmap XML with several hosts -> {ip: [open ports]}."""
+    root = ET.fromstring(xml_text)
+    out = {}
+    for h in root.iter("host"):
+        addr = next((a.get("addr") for a in h.iter("address") if a.get("addrtype") in ("ipv4", "ipv6")), None)
+        if addr:
+            out[addr] = _open_ports(h)
+    return out
+
+
+def is_tls_port(p: dict) -> bool:
+    return p.get("tunnel") == "ssl" or p["service"] in ("https", "ssl", "imaps", "pop3s", "smtps", "ldaps", "ftps") \
+        or p["port"] in (443, 465, 636, 853, 993, 995, 8443)
+
+
+def run_host_ports(addresses, out_dir, home, budget, run_tool) -> tuple[list[dict], str, list[str], dict]:
+    """addresses: [{"target", "ip", "private"}]. Returns (findings, detail, notes, {ip: open ports})."""
+    if budget() < 120:
+        raise TimeoutError("not enough time left for the port scan")
+    out = os.path.join(out_dir, "host-ports.xml")
+    ips = [a["ip"] for a in addresses]
+    six = [ip for ip in ips if ":" in ip]
+    four = [ip for ip in ips if ":" not in ip]
+    inventory: dict[str, list[dict]] = {}
+    for fam, group in (("4", four), ("6", six)):
+        if not group:
+            continue
+        xml = out.replace(".xml", f"-v{fam}.xml")
+        cmd = ["nmap", "-sT", "-Pn", "-n", "-p", PORT_SPEC, "-sV", "--version-light", "-T4",
+               "--max-retries", "1", "--host-timeout", f"{int(max(60, min(budget() - 60, 1800)))}s", "-oX", xml]
+        if fam == "6":
+            cmd.append("-6")
+        run_tool(cmd + group, out_dir, home, min(budget(), 1860))
+        if os.path.exists(xml):
+            with open(xml, encoding="utf-8", errors="replace") as fh:
+                inventory.update(_by_ip(fh.read()))
+    findings, notes = [], []
+    for a in addresses:
+        ports = inventory.get(a["ip"], [])
+        label = a["target"] if a["target"] == a["ip"] else f"{a['target']}"
+        findings += port_findings(label, a["ip"], ports, set(), private=a["private"])
+        services = ", ".join(f"{p['port']}/{p['service'] or '?'}"
+                             + (f" ({' '.join(x for x in (p['product'], p['version']) if x)})"
+                                if p["product"] else "") for p in ports)
+        notes.append(f"Open TCP ports on {a['ip']}" + (f" ({a['target']})" if a['target'] != a['ip'] else "")
+                     + f": {services or 'none found'}")
+    up = sum(1 for a in addresses if inventory.get(a["ip"]))
+    return findings, f"{len(findings)} issue(s); open ports on {up} of {len(addresses)} address(es)", notes, inventory
+
+
+def run_host_tls(addresses, inventory, out_dir, home, budget, run_tool) -> tuple[list[dict], str]:
+    """TLS protocols/ciphers on every TLS port found (or 443 when the port scan was not run)."""
+    findings, scanned = [], 0
+    for i, a in enumerate(addresses):
+        ports = inventory.get(a["ip"]) if inventory else None
+        tls_ports = sorted({p["port"] for p in ports if is_tls_port(p)}) if ports is not None else [443]
+        for port in tls_ports[:10]:
+            if budget() < 60:
+                return findings, f"{len(findings)} issue(s) on {scanned} TLS endpoint(s) (stopped at the time limit)"
+            out = os.path.join(out_dir, f"host-tls-{i}-{port}.xml")
+            cmd = ["nmap", "-sT", "-Pn", "-n", "-p", str(port), "--script", "ssl-enum-ciphers", "-oX", out]
+            if ":" in a["ip"]:
+                cmd.append("-6")
+            if a["target"] != a["ip"] and "/" not in a["target"]:
+                cmd += ["--script-args", f"tls.servername={a['target']}"]
+            run_tool(cmd + [a["ip"]], out_dir, home, min(budget(), 300))
+            if os.path.exists(out):
+                with open(out, encoding="utf-8", errors="replace") as fh:
+                    info = parse_tls_xml(fh.read())
+                if info["protocols"]:
+                    scanned += 1
+                    host = f"[{a['ip']}]" if ":" in a["ip"] else a["ip"]
+                    findings += tls_enum_findings(f"https://{host}:{port}", info)
+    if not scanned:
+        return [], "No TLS services found"
+    return findings, f"{len(findings)} issue(s) on {scanned} TLS endpoint(s)"

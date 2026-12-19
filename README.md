@@ -160,6 +160,7 @@ Set at least `ADMIN_USERNAME`, a **strong** `ADMIN_PASSWORD` (16+ random charact
 | `HTTP_PORT` | setups B / C if not 80 |
 | `ANTHROPIC_API_KEY` | only for the (optional) AI review |
 | `COMPOSE_PROFILES=sonar`, `SONAR_URL`, `SONAR_ADMIN_PASSWORD`, `SONAR_DB_PASSWORD` | only for the (optional) SonarQube code-quality check, see [SonarQube](#sonarqube-optional-code-quality) |
+| `COMPOSE_PROFILES=openvas`, `OPENVAS_PASSWORD`, `HOST_SCAN_TIMEOUT_SECONDS` | only for the (optional) OpenVAS check of Server / IP scans, see [Server / IP scans](#server--ip-scans-and-openvas-optional) |
 
 The backend refuses to start while placeholder values are still in place. Keep `TOKEN_ENCRYPTION_KEY`
 safe and unchanged: it decrypts stored webhook URLs, ticketing tokens and saved schedule credentials.
@@ -226,7 +227,7 @@ docker commit vapt-osbase vapt-pybase:latest && docker rm vapt-osbase
 
 # 2. .env
 PYTHON_IMAGE=vapt-pybase:latest
-COMPOSE_FILE=docker-compose.yml:deploy/docker-compose.old-runc.yml   # seccomp relaxed for backend, worker, zap, sonarqube only
+COMPOSE_FILE=docker-compose.yml:deploy/docker-compose.old-runc.yml   # seccomp relaxed for backend, workers, zap, sonarqube, openvas only
 
 # 3. Build with the classic builder, then start
 for s in backend worker frontend; do
@@ -293,6 +294,45 @@ server's default rule set is used then.
 
 Notes: zip uploads contain no compiled code, so the few Java rules that need it (e.g. possible
 NullPointerException) do not run; each scan with SonarQube takes a few minutes longer.
+
+### Server / IP scans and OpenVAS (optional)
+
+The **Server / IP** scan type checks servers over the network, like Qualys VM: enter IP addresses,
+ranges up to /24 or host names (up to 64 addresses per scan) and tick the authorisation box.
+
+| Check | What it finds |
+|---|---|
+| Open ports and services (nmap) | ~1,300 TCP ports incl. databases, remote access, Docker and Kubernetes APIs, with service versions |
+| TLS on every TLS port (nmap) | old protocols (SSLv3, TLS 1.0/1.1) and weak cipher suites |
+| Nuclei network templates | known vulnerabilities and misconfigurations in network services (brute-force / DoS excluded) |
+| OpenVAS (optional) | full network vulnerability scan of all IANA TCP ports: missing patches, known CVEs, weak configs |
+
+Which addresses may be scanned:
+
+- **Public** IP addresses and host names: always (the operator confirms authorisation on every scan).
+- **Private / internal** addresses (10.x, 172.16-31.x, 192.168.x, 100.64.x ...): only inside ranges an
+  admin adds under **Settings -> Server scans**, e.g. your VPC's `172.31.0.0/16`.
+- **Never**: loopback, link-local (incl. the cloud metadata address 169.254.169.254), multicast,
+  reserved, and the scanner's own Docker networks. Host names are resolved and checked again when the
+  scan starts.
+
+Server / IP scans run in their own worker (`worker-host`), so a long OpenVAS scan never holds up code,
+website or image scans. Their time limit is `HOST_SCAN_TIMEOUT_SECONDS` (default 3 hours).
+
+**OpenVAS** (Greenbone Community Edition) runs in this stack with the `openvas` compose profile:
+the scanner, its database and the vulnerability feed, without Greenbone's web UI. Only `worker-host`
+talks to it, through a Unix socket on a shared volume; nothing is published on the host.
+Requirements: about **4-6 GB of free RAM** and **~10 GB of disk**. In `.env`:
+
+```bash
+COMPOSE_PROFILES=sonar,openvas        # or just openvas
+OPENVAS_PASSWORD=<long random password>   # set before the first start
+```
+
+Then `docker compose up -d --build`. The **first start takes 1-2 hours**: the feed data is copied and
+loaded into gvmd. Until then an OpenVAS check stops with "OpenVAS is still loading its vulnerability
+database"; the other checks of the scan still run. Follow progress with
+`docker compose logs -f ov-gvmd`. A full OpenVAS scan takes about 30-90 minutes per server.
 
 ### 6. Backups
 

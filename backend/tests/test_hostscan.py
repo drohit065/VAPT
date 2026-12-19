@@ -1,0 +1,193 @@
+"""Server / IP scans: target rules, OpenVAS result parsing, GMP client, nmap multi-host parsing, API."""
+import ipaddress
+import socket
+import threading
+
+import pytest
+
+from app import hostscan
+from app.security import ValidationError
+from app.worker import infra, openvas
+
+
+def fake_resolver(table):
+    def resolve(host):
+        if host not in table:
+            raise OSError("not found")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 0)) for ip in table[host]]
+    return resolve
+
+
+# ---------------------------------------------------------------- targets
+
+
+def test_parse_targets_normalises_and_rejects_urls():
+    assert hostscan.parse_targets("203.0.113.10, Server.Example.com\n10.0.1.0/28  2001:db8::1") == \
+        ["203.0.113.10", "server.example.com", "10.0.1.0/28", "2001:db8::1"]
+    assert hostscan.parse_targets("1.2.3.4 1.2.3.4") == ["1.2.3.4"]
+    for bad in ("https://example.com", "example.com/path", "10.0.0.0/16", "not_a_host!", "", "x" * 300):
+        with pytest.raises(ValidationError):
+            hostscan.parse_targets(bad)
+    with pytest.raises(ValidationError, match="At most"):
+        hostscan.parse_targets(" ".join(f"1.2.3.{i}" for i in range(40)))
+
+
+def test_public_targets_allowed_private_needs_allow_list():
+    r = fake_resolver({"srv.example.com": ["93.184.216.34"], "inner.example.com": ["10.0.1.5"]})
+    out = hostscan.resolve_targets(["srv.example.com", "8.8.8.8"], [], resolver=r)
+    assert [(a["target"], a["ip"], a["private"]) for a in out] == \
+        [("srv.example.com", "93.184.216.34", False), ("8.8.8.8", "8.8.8.8", False)]
+    with pytest.raises(ValidationError, match="Settings"):
+        hostscan.resolve_targets(["inner.example.com"], [], resolver=r)  # DNS name pointing inside
+    with pytest.raises(ValidationError, match="Settings"):
+        hostscan.resolve_targets(["10.0.1.5"], ["10.0.2.0/24"], resolver=r)
+    ok = hostscan.resolve_targets(["10.0.1.0/30"], ["10.0.1.0/24"], resolver=r)
+    assert [a["ip"] for a in ok] == ["10.0.1.1", "10.0.1.2"] and all(a["private"] for a in ok)
+
+
+@pytest.mark.parametrize("target", ["127.0.0.1", "169.254.169.254", "0.0.0.0", "224.0.0.1", "::1", "fe80::1",
+                                    "240.0.0.1"])
+def test_never_scanned_even_if_allowed(target):
+    with pytest.raises(ValidationError):
+        hostscan.resolve_targets([target], ["10.0.0.0/8", "169.254.0.0/16"], resolver=fake_resolver({}))
+
+
+def test_scanner_own_network_blocked():
+    own = [ipaddress.ip_network("172.18.0.0/16")]
+    with pytest.raises(ValidationError, match="own internal network"):
+        hostscan.resolve_targets(["172.18.0.3"], ["172.16.0.0/12"], own, resolver=fake_resolver({}))
+
+
+def test_address_cap():
+    many = ["8.8.8.0/26", "1.1.1.0/28"]
+    with pytest.raises(ValidationError, match="Too many"):
+        hostscan.resolve_targets(many, [], resolver=fake_resolver({}))
+
+
+def test_parse_ranges():
+    assert hostscan.parse_ranges("10.0.1.7/24\n172.31.0.0/16, 10.0.1.0/24") == ["10.0.1.0/24", "172.31.0.0/16"]
+    assert hostscan.parse_ranges(["100.64.0.0/10"]) == ["100.64.0.0/10"]
+    for bad in ("8.8.8.0/24", "0.0.0.0/0", "127.0.0.0/8", "169.254.0.0/16", "10.0.0.0/7", "nonsense"):
+        with pytest.raises(ValidationError):
+            hostscan.parse_ranges(bad)
+
+
+def test_own_networks_from_route_table(tmp_path):
+    f = tmp_path / "route"
+    f.write_text("Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
+                 "eth0\t00000000\t010012AC\t0003\t0\t0\t0\t00000000\t0\t0\t0\n"
+                 "eth0\t000012AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n"
+                 "eth1\t0014A8C0\t00000000\t0001\t0\t0\t0\t00F0FFFF\t0\t0\t0\n")
+    assert [str(n) for n in hostscan.own_networks(str(f))] == ["172.18.0.0/16", "192.168.16.0/20"]
+    assert hostscan.own_networks(str(tmp_path / "missing")) == []
+
+
+# ---------------------------------------------------------------- nmap multi-host
+
+
+NMAP_XML = """<nmaprun>
+<host><address addr="203.0.113.10" addrtype="ipv4"/><ports>
+ <port protocol="tcp" portid="22"><state state="open"/><service name="ssh" product="OpenSSH" version="8.9p1"/></port>
+ <port protocol="tcp" portid="443"><state state="open"/><service name="http" tunnel="ssl" product="nginx"/></port>
+ <port protocol="tcp" portid="6379"><state state="open"/><service name="redis"/></port>
+ <port protocol="tcp" portid="25"><state state="filtered"/><service name="smtp"/></port>
+</ports></host>
+<host><address addr="10.0.1.5" addrtype="ipv4"/><ports>
+ <port protocol="tcp" portid="5432"><state state="open"/><service name="postgresql"/></port>
+</ports></host>
+</nmaprun>"""
+
+
+def test_nmap_by_ip_and_tls_detection():
+    inv = infra._by_ip(NMAP_XML)
+    assert [p["port"] for p in inv["203.0.113.10"]] == [22, 443, 6379]
+    assert [p["port"] for p in inv["10.0.1.5"]] == [5432]
+    assert [p["port"] for p in inv["203.0.113.10"] if infra.is_tls_port(p)] == [443]
+
+
+def test_private_exposure_wording_and_severity():
+    inv = infra._by_ip(NMAP_XML)
+    pub = infra.port_findings("203.0.113.10", "203.0.113.10", inv["203.0.113.10"], set())
+    priv = infra.port_findings("10.0.1.5", "10.0.1.5", inv["10.0.1.5"], set(), private=True)
+    assert any("open to the internet" in f["title"] and f["severity"] == "High" for f in pub)  # redis
+    assert priv[0]["title"] == "PostgreSQL port 5432 is open to the internal network"
+    assert priv[0]["severity"] == "Medium"
+
+
+# ---------------------------------------------------------------- OpenVAS
+
+
+REPORT = """<get_reports_response status="200"><report id="r1"><report id="r1"><results>
+<result id="a"><name>OpenSSH Multiple Vulnerabilities</name>
+ <host>203.0.113.10<hostname>srv.example.com</hostname></host><port>22/tcp</port>
+ <nvt oid="1.3.6.1.4.1.25623.1.0.1"><name>OpenSSH &lt; 9.3p2 Multiple Vulnerabilities</name>
+  <tags>cvss_base_vector=AV:N/AC:L|summary=OpenSSH is prone to multiple vulnerabilities.|insight=Double free.|impact=Remote code execution.|affected=OpenSSH before 9.3p2.</tags>
+  <solution type="VendorFix">Update to version 9.3p2 or later.</solution>
+  <refs><ref type="cve" id="CVE-2023-38408"/><ref type="url" id="https://x"/><ref type="cve" id="CVE-2023-25136"/></refs>
+  <severities score="9.8"><severity type="cvss_base_v3"><value>CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H</value><score>9.8</score></severity></severities>
+ </nvt>
+ <severity>9.8</severity><qod><value>80</value></qod><description>Installed version: 8.9p1
+Fixed version: 9.3p2</description></result>
+<result id="b"><name>TCP timestamps</name><host>203.0.113.10</host><port>general/tcp</port>
+ <nvt oid="1.3.6.1.4.1.25623.1.0.2"><name>TCP Timestamps Information Disclosure</name><tags>summary=Uptime can be computed.</tags>
+ <solution type="Mitigation">Disable TCP timestamps.</solution></nvt>
+ <severity>2.6</severity><qod><value>80</value></qod><description>It was detected that the host implements RFC1323.</description></result>
+<result id="c"><name>Guess</name><host>203.0.113.10</host><port>80/tcp</port><nvt oid="3"><name>Unreliable</name></nvt>
+ <severity>7.5</severity><qod><value>30</value></qod></result>
+<result id="d"><name>Log</name><host>203.0.113.10</host><port>80/tcp</port><nvt oid="4"><name>OS detection</name></nvt>
+ <severity>0.0</severity><qod><value>80</value></qod></result>
+</results></report></report></get_reports_response>"""
+
+
+def test_parse_results_filters_qod_and_log():
+    import xml.etree.ElementTree as ET
+    res = openvas.parse_results(ET.fromstring(REPORT))
+    assert [r["oid"] for r in res] == ["1.3.6.1.4.1.25623.1.0.1", "1.3.6.1.4.1.25623.1.0.2"]
+    first = res[0]
+    assert first["host"] == "203.0.113.10" and first["hostname"] == "srv.example.com" and first["port"] == "22/tcp"
+    assert first["cves"] == ["CVE-2023-25136", "CVE-2023-38408"] and first["score"] == 9.8
+    assert first["vector"].startswith("CVSS:3.1/") and first["tags"]["impact"] == "Remote code execution."
+
+
+def test_to_findings():
+    import xml.etree.ElementTree as ET
+    f = openvas.to_findings(openvas.parse_results(ET.fromstring(REPORT)), {"203.0.113.10": "srv.example.com"})
+    assert f[0]["severity"] == "Critical" and f[0]["cvss_score"] == 9.8
+    assert f[0]["file_path"] == "203.0.113.10 (srv.example.com):22/tcp"
+    assert "CVE-2023-38408" in f[0]["description"] and "Update to version 9.3p2" in f[0]["recommendation"]
+    assert f[0]["check"] == "openvas" and f[0]["rule_id"] == "openvas.1.3.6.1.4.1.25623.1.0.1"
+    assert f[1]["severity"] == "Low" and f[1]["file_path"] == "203.0.113.10 (srv.example.com)"
+
+
+def test_gmp_client_reads_split_responses(tmp_path):
+    path = str(tmp_path / "gvmd.sock")
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(path)
+    srv.listen(1)
+    got = []
+
+    def serve():
+        conn, _ = srv.accept()
+        got.append(conn.recv(4096).decode())
+        for part in (b'<authenticate_response status="200" status_text="OK"><role>Admin</role>',
+                     b"</authenticate_response>"):
+            conn.sendall(part)
+        got.append(conn.recv(4096).decode())
+        conn.sendall(b'<get_configs_response status="200"><config id="x"><nvt_count>12</nvt_count></config>'
+                     b'</get_configs_response>')
+        conn.close()
+
+    t = threading.Thread(target=serve)
+    t.start()
+    with openvas.GMP(path, timeout=5) as g:
+        g.authenticate("admin", "p<&>w")
+        with pytest.raises(openvas.OpenVASError, match="still loading"):
+            openvas.ready(g)
+    t.join(5)
+    srv.close()
+    assert "<password>p&lt;&amp;&gt;w</password>" in got[0]
+
+
+def test_gmp_connect_error(tmp_path):
+    with pytest.raises(openvas.OpenVASError, match="Cannot connect"):
+        openvas.GMP(str(tmp_path / "none.sock"))

@@ -26,10 +26,12 @@ class Settings(BaseSettings):
     max_extract_files: int = 20000
     max_repo_mb: int = 1000
     scan_timeout_seconds: int = 1800
+    host_scan_timeout_seconds: int = 10800  # Server / IP scans (OpenVAS can take hours)
 
     anthropic_api_key: str = ""
     anthropic_model: str = "claude-sonnet-5-5"
     sonar_url: str = ""
+    compose_profiles: str = ""  # passed through from .env COMPOSE_PROFILES ("openvas" enables OpenVAS)
 
     def validate_api_settings(self) -> None:
         problems = []
@@ -52,6 +54,10 @@ class Settings(BaseSettings):
     @property
     def ai_enabled(self) -> bool:
         return bool(self.anthropic_api_key.strip())
+
+    @property
+    def openvas_enabled(self) -> bool:
+        return "openvas" in [p.strip() for p in self.compose_profiles.split(",")]
 
     @property
     def sonar_enabled(self) -> bool:

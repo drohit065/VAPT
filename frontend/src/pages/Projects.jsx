@@ -4,7 +4,7 @@ import { api } from '../api.js'
 import { can } from '../components/Layout.jsx'
 import { CountChips, SEVERITIES, SevBadge, fmtTime } from '../components/Severity.jsx'
 
-const TYPES = { git: 'Git', zip: 'Zip', url: 'Website / API', image: 'Image' }
+const TYPES = { git: 'Git', zip: 'Zip', url: 'Website / API', image: 'Image', host: 'Server / IP' }
 const RISK_ORDER = { Critical: 0, High: 1, Medium: 2, Low: 3, None: 4 }
 
 export default function Projects() {
@@ -52,7 +52,7 @@ export default function Projects() {
       <div className="page-head">
         <div>
           <h1>Projects</h1>
-          <div className="muted">Every scanned repository, upload, website and image, with its latest results.</div>
+          <div className="muted">Every scanned repository, upload, website, image and server, with its latest results.</div>
         </div>
         {can(user, 'analyst') && <Link className="btn" to="/scans/new">New scan</Link>}
       </div>
