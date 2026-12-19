@@ -782,3 +782,8 @@ html[data-ui="dark"] .login-wrap { --teal: var(--a-btn); --teal-dark: var(--a-bt
 .login-colours button.on { border-color: #fff; box-shadow: 0 0 0 2px rgba(255,255,255,.25); }
 .login-colours button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 @media (max-width: 960px) { .login-colours { top: 12px; right: 12px; } }
+
+/* New scan: consent to send a Git token over http:// */
+.http-token-ok { display: flex; gap: 8px; align-items: flex-start; margin-top: 8px; padding: 8px 12px;
+  border: 1px solid #e6b85c; background: rgba(230, 184, 92, .12); border-radius: 8px; font-size: 13px; line-height: 1.45; cursor: pointer; }
+.http-token-ok input { margin-top: 3px; flex: none; width: auto; }

@@ -125,6 +125,7 @@ async def create_scan(
     repo_url: str | None = Form(None),
     branch: str | None = Form(None),
     token: str | None = Form(None),
+    http_token_ok: str | None = Form(None),
     target_urls: str | None = Form(None),
     authorized: str | None = Form(None),
     auth_a: str | None = Form(None),
@@ -249,11 +250,14 @@ async def create_scan(
         except (ValidationError, ValueError) as e:
             raise HTTPException(400, str(e) or "Invalid Git URL")
         token_enc = None
+        scan_options = {}
         if token and token.strip():
             if not git_url_allows_token(url):
-                raise HTTPException(400, "An access token can only be used with an https:// repository URL; "
-                                         "over http:// it would be sent unencrypted. Use the https:// URL, "
-                                         "or leave the token empty for a public repository.")
+                # Over http:// the token travels unencrypted: only with the user's explicit consent.
+                if (http_token_ok or "").lower() not in ("1", "true", "yes", "on"):
+                    raise HTTPException(400, "Over http:// the access token is sent unencrypted. Use the https:// "
+                                             "URL, or confirm that the token may be sent over http://.")
+                scan_options["http_token"] = True
             if len(token) > 1000:
                 raise HTTPException(400, "Access token is too long")
             try:
@@ -264,7 +268,7 @@ async def create_scan(
         project = _get_or_create_project(db, "git", source, project_name_from_url(url))
         scan = Scan(
             project_id=project.id, branch=br, checks=check_cfg, notes=notes,
-            git_token_enc=token_enc, status="queued",
+            git_token_enc=token_enc, status="queued", options=scan_options,
         )
         db.add(scan)
         db.commit()

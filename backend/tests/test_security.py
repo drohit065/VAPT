@@ -39,6 +39,22 @@ def test_clone_refuses_token_over_http(monkeypatch, tmp_path):
         fetch.clone("http://github.com/a/b", None, "secret-token", str(tmp_path / "d"), str(tmp_path), 10)
 
 
+def test_clone_token_over_http_when_confirmed(monkeypatch, tmp_path):
+    monkeypatch.setattr(fetch, "assert_public_host", lambda url: ["140.82.112.3"])
+    seen = {}
+
+    def fake_run(cmd, env=None, **kw):
+        seen["cmd"], seen["env"] = cmd, env
+        raise fetch.subprocess.TimeoutExpired(cmd, 1)
+    monkeypatch.setattr(fetch.subprocess, "run", fake_run)
+    with pytest.raises(Exception):
+        fetch.clone("http://github.com/a/b", None, "secret-token", str(tmp_path / "d"), str(tmp_path), 10,
+                    allow_http_token=True)
+    assert seen["env"]["VAPT_GIT_TOKEN"] == "secret-token"
+    assert "protocol.http.allow=always" in seen["cmd"]
+    assert "secret-token" not in " ".join(seen["cmd"])
+
+
 @pytest.mark.parametrize("url", [
     "git@github.com:org/repo.git",
     "ftp://github.com/org/repo",

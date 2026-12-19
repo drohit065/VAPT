@@ -58,13 +58,15 @@ GIT_SAFE_OPTS = [
 ]
 
 
-def clone(url: str, branch: str | None, token: str | None, dest: str, home: str, timeout: int) -> dict:
+def clone(url: str, branch: str | None, token: str | None, dest: str, home: str, timeout: int,
+          allow_http_token: bool = False) -> dict:
+    """allow_http_token: the user confirmed the token may be sent over an http:// URL (unencrypted)."""
     s = get_settings()
     url = validate_git_url(url)
     branch = validate_branch(branch)
     ips = assert_public_host(url)  # re-check at clone time (DNS can change after submission)
     parts = urlsplit(url)
-    if token and not git_url_allows_token(url):
+    if token and not git_url_allows_token(url) and not allow_http_token:
         raise FetchError("An access token can only be used with an https:// repository URL.")
     # Pin git's connection to the address just validated, so a second DNS answer (DNS rebinding)
     # cannot point the clone at an internal host.

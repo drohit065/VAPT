@@ -9,6 +9,7 @@ export default function NewScan() {
   const [url, setUrl] = useState('')
   const [branch, setBranch] = useState('')
   const [token, setToken] = useState('')
+  const [httpTokenOk, setHttpTokenOk] = useState(false)
   const [file, setFile] = useState(null)
   const [targets, setTargets] = useState('')
   const [authorized, setAuthorized] = useState(false)
@@ -34,11 +35,16 @@ export default function NewScan() {
     }).catch(e => setError(e.message))
   }, [])
 
+  const isHttpGit = /^http:\/\//i.test(url.trim())
+
   async function submit(e) {
     e.preventDefault()
     setError('')
-    if (mode === 'git' && !url.trim().toLowerCase().startsWith('https://')) {
-      setError('Enter an https:// Git repository URL.'); return
+    if (mode === 'git' && !/^https?:\/\//i.test(url.trim())) {
+      setError('Enter an https:// or http:// Git repository URL.'); return
+    }
+    if (mode === 'git' && isHttpGit && token.trim() && !httpTokenOk) {
+      setError('Confirm that the token may be sent over http://, or use the https:// URL.'); return
     }
     if (mode === 'zip' && !file) { setError('Choose a .zip file.'); return }
     if (mode === 'image' && !imageRef.trim()) { setError('Enter an image reference, e.g. nginx:1.27.'); return }
@@ -67,6 +73,7 @@ export default function NewScan() {
       form.append('repo_url', url.trim())
       if (branch.trim()) form.append('branch', branch.trim())
       if (token.trim()) form.append('token', token.trim())
+      if (token.trim() && isHttpGit && httpTokenOk) form.append('http_token_ok', 'true')
     } else if (mode === 'image') {
       form.append('image_ref', imageRef.trim())
       if (regUser.trim()) form.append('registry_user', regUser.trim())
@@ -88,7 +95,7 @@ export default function NewScan() {
     setBusy(true)
     try {
       const res = await api('/api/scans', { method: 'POST', form })
-      setToken(''); setAuthA(''); setAuthB(''); setRegPass(''); setLogin(EMPTY_LOGIN)
+      setToken(''); setHttpTokenOk(false); setAuthA(''); setAuthB(''); setRegPass(''); setLogin(EMPTY_LOGIN)
       navigate(`/scans/${res.id}`)
     } catch (err) {
       setError(err.message)
@@ -143,8 +150,13 @@ export default function NewScan() {
               </div>
               <p className="muted small" style={{ margin: 0 }}>
                 The token is encrypted while the scan waits in the queue, used once to clone, then deleted. It is never shown again or written to logs.
-                {/^http:\/\//i.test(url.trim()) && <> A token is only sent over https://, so leave it empty for an http:// repository.</>}
               </p>
+              {isHttpGit && token.trim() && (
+                <label className="http-token-ok">
+                  <input type="checkbox" checked={httpTokenOk} onChange={e => setHttpTokenOk(e.target.checked)} />
+                  <span>This server only supports http://. Send the token over http:// anyway (it is not encrypted in transit; use a read-only token).</span>
+                </label>
+              )}
             </>
           ) : mode === 'image' ? (
             <>

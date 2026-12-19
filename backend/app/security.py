@@ -57,7 +57,8 @@ def validate_git_url(url: str) -> str:
 
 
 def git_url_allows_token(url: str) -> bool:
-    """A token would travel unencrypted over http://, so it is only used with https://."""
+    """A token would travel unencrypted over http://: by default it is only used with https://
+    (an http:// URL needs the user's explicit confirmation)."""
     return urlsplit(url).scheme.lower() == "https"
 
 

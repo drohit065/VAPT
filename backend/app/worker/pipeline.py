@@ -595,7 +595,8 @@ def run_scan(scan_id: int) -> None:
             steps.start("fetch", "Cloning repository")
             if scan.git_token_enc:
                 token = decrypt_token(scan.git_token_enc)
-            info = clone(project.source, scan.branch, token, src_dir, home, timeout=max(30, min(900, budget())))
+            info = clone(project.source, scan.branch, token, src_dir, home, timeout=max(30, min(900, budget())),
+                         allow_http_token=bool((scan.options or {}).get("http_token")))
             # Token no longer needed: wipe it from memory and the database right away.
             token = None
             scan.git_token_enc = None
