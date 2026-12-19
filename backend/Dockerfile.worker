@@ -36,8 +36,8 @@ RUN if command -v nmap >/dev/null 2>&1; then echo "nmap present"; else \
 # SonarScanner CLI with its bundled Java runtime, for the optional SonarQube check. Pinned version,
 # checked against the published SHA-256. Unpacked and made readable with a small Python helper, not
 # `unzip` / `chmod -R`: newer coreutils chmod fails on hosts with an old runc / libseccomp.
-# For the same reason the JRE is only checked for presence, not run: java cannot create threads
-# inside build containers on such hosts (it runs normally when the worker scans).
+# For the same reason the JRE is only checked for presence (with Python, not the shell's `test -x`,
+# which also fails there), not run: java cannot create threads inside build containers on such hosts.
 COPY docker/unzip_keep_modes.py /usr/local/lib/vapt/unzip_keep_modes.py
 ARG TARGETARCH
 ARG SONAR_SCANNER_VERSION=8.5.0.16571
@@ -53,7 +53,7 @@ RUN set -e; V=${SONAR_SCANNER_VERSION}; \
     python /usr/local/lib/vapt/unzip_keep_modes.py /tmp/ss.zip /opt; rm /tmp/ss.zip; \
     mv /opt/sonar-scanner-$V-linux-$A /opt/sonar-scanner; \
     ln -s /opt/sonar-scanner/bin/sonar-scanner /usr/local/bin/sonar-scanner; \
-    test -x /opt/sonar-scanner/jre/bin/java
+    python -c "import os,stat,sys; m=os.stat('/opt/sonar-scanner/jre/bin/java').st_mode; sys.exit(0 if stat.S_ISREG(m) and m & 0o111 else 1)"
 
 # CNES Report (sonar-cnes-report): exports SonarQube results as Word, Excel, CSV and Markdown files.
 # Pinned version, checked against the SHA-256 published with the GitHub release.

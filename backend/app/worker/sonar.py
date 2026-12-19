@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import json
+import glob
 import os
 import re
 import secrets as pysecrets
@@ -32,7 +33,10 @@ from .. import sonar_files
 from ..normalize import make_finding, read_snippet
 from ..security import scrub
 
-SCANNER = "sonar-scanner"
+SCANNER_HOME = "/opt/sonar-scanner"
+# The scanner is started with its own Java directly, not through the `sonar-scanner` shell launcher:
+# the launcher's `[ -x ]` checks fail on hosts with an old runc / libseccomp.
+SCANNER_MAIN = "org.sonarsource.scanner.cli.Main"
 JAVA = "/opt/sonar-scanner/jre/bin/java"  # the scanner bundle's own Java runtime
 CNES_JAR = "/opt/cnes-report/sonar-cnes-report.jar"  # CNES Report: Word / Excel / CSV / Markdown export
 MAX_ISSUES = 10000            # SonarQube's Web API returns at most 10,000 issues per search
@@ -298,15 +302,19 @@ def run(scan_id: int, project_name: str, root: str, out_dir: str, home: str, bud
         os.makedirs(empty, exist_ok=True)
         open(props, "w").close()
         cache = os.environ.get("VAPT_CACHE_DIR", "/cache")
-        cmd = [SCANNER, f"-Dsonar.host.url={url}", f"-Dsonar.projectKey={key}",
+        jars = sorted(glob.glob(os.path.join(SCANNER_HOME, "lib", "sonar-scanner-cli-*.jar")))
+        if not jars:
+            raise SonarError("SonarScanner is not installed in the worker image")
+        cmd = [JAVA, "-Djava.awt.headless=true", "-Xmx1536m", "-classpath", jars[-1],
+               f"-Dscanner.home={SCANNER_HOME}", f"-Dproject.home={root}", SCANNER_MAIN,
+               f"-Dsonar.host.url={url}", f"-Dsonar.projectKey={key}",
                f"-Dsonar.projectName={project_name[:200] or key}", "-Dsonar.sources=.",
                f"-Dproject.settings={props}", f"-Dsonar.working.directory={work}",
                f"-Dsonar.java.binaries={empty}", "-Dsonar.scm.disabled=true",
                f"-Dsonar.exclusions={EXCLUSIONS}", "-Dsonar.scanner.skipJreProvisioning=true",
                f"-Dsonar.scanner.javaExePath={JAVA}",
                "-Dsonar.scanner.metadataFilePath=" + os.path.join(out_dir, "report-task.txt")]
-        env = {"SONAR_TOKEN": token, "SONAR_USER_HOME": os.path.join(cache, "sonar"),
-               "SONAR_SCANNER_OPTS": "-Xmx1536m"}
+        env = {"SONAR_TOKEN": token, "SONAR_USER_HOME": os.path.join(cache, "sonar")}
         proc = run_tool(cmd, root, home, budget(), env)
         task_file = os.path.join(out_dir, "report-task.txt")
         if proc.returncode != 0 or not os.path.isfile(task_file):
