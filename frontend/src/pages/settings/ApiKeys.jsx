@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Scan with VAPT Scanner
+      - name: Scan with PrismX Shield
         env:
           VAPT_URL: \${{ secrets.VAPT_URL }}
           VAPT_API_KEY: \${{ secrets.VAPT_API_KEY }}

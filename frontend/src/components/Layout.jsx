@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { api, setToken } from '../api.js'
+import { BrandName, ShieldMark } from './Logo.jsx'
+import Appearance from './Appearance.jsx'
 
 const RANK = { viewer: 0, analyst: 1, admin: 2 }
 export const can = (user, role) => !!user && RANK[user.role] >= RANK[role]
@@ -50,13 +52,13 @@ export default function Layout() {
   return (
     <div className="app">
       <header className="topbar">
-        <div className="brand">VAPT <span>Scanner</span></div>
+        <div className="brand"><ShieldMark size={26} /><BrandName /></div>
         <button onClick={() => setOpen(o => !o)} aria-expanded={open} aria-label="Menu">
           {open ? 'Close' : 'Menu'}
         </button>
       </header>
       <aside className={`sidebar${open ? ' open' : ''}`}>
-        <div className="brand">VAPT <span>Scanner</span></div>
+        <div className="brand"><ShieldMark size={26} /><BrandName /></div>
         <nav className="nav">
           <div className="nav-section">Security</div>
           <Item to="/" icon="dashboard" end>Dashboard</Item>
@@ -81,6 +83,7 @@ export default function Layout() {
             </div>
           </div>
         )}
+        <Appearance />
         <button className="linkbtn signout" onClick={logout}><Icon name="logout" size={16} /> Sign out</button>
       </aside>
       <main className="main">
