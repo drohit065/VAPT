@@ -3,8 +3,10 @@
 #
 # Their seccomp filter does not know the clone3 syscall and answers EPERM, so current glibc
 # (Debian 12/13) cannot start threads or spawn processes: "RuntimeError: can't start new thread".
-# Only VAPT's glibc-based containers get seccomp relaxed; to compensate they drop every Linux
-# capability and cannot gain privileges. They already run as non-root users.
+# Only the containers that hit this get seccomp relaxed (VAPT's own glibc-based ones, ZAP and the
+# optional SonarQube, whose Java cannot start threads otherwise); to compensate they drop every Linux
+# capability and cannot gain privileges. They already run as non-root users. The sonarqube entry
+# has no effect unless the sonar profile is enabled.
 #
 # Enable it in .env:  COMPOSE_FILE=docker-compose.yml:deploy/docker-compose.old-runc.yml
 # Remove it once the host runs runc >= 1.0.3 and libseccomp >= 2.5.
@@ -16,5 +18,8 @@ services:
     security_opt: ["seccomp=unconfined", "no-new-privileges:true"]
     cap_drop: [ALL]
   zap:
+    security_opt: ["seccomp=unconfined", "no-new-privileges:true"]
+    cap_drop: [ALL]
+  sonarqube:
     security_opt: ["seccomp=unconfined", "no-new-privileges:true"]
     cap_drop: [ALL]

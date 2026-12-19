@@ -226,7 +226,7 @@ docker commit vapt-osbase vapt-pybase:latest && docker rm vapt-osbase
 
 # 2. .env
 PYTHON_IMAGE=vapt-pybase:latest
-COMPOSE_FILE=docker-compose.yml:deploy/docker-compose.old-runc.yml   # seccomp relaxed for backend, worker, zap only
+COMPOSE_FILE=docker-compose.yml:deploy/docker-compose.old-runc.yml   # seccomp relaxed for backend, worker, zap, sonarqube only
 
 # 3. Build with the classic builder, then start
 for s in backend worker frontend; do
