@@ -144,3 +144,34 @@ def test_zip_bomb_rejected(tmp_path, settings_env):
 def test_zip_too_many_files(tmp_path, settings_env):
     with pytest.raises(fetch.FetchError):
         _extract(tmp_path, [(f"f{i}.txt", b"x", 0) for i in range(11)])
+
+
+def test_clone_retries_with_dot_git_on_redirect(monkeypatch, tmp_path):
+    """GitLab redirects /group/repo to /group/repo.git; the clone retries once with .git."""
+    monkeypatch.setattr(fetch, "assert_public_host", lambda url: ["140.82.112.3"])
+    urls = []
+
+    class P:
+        def __init__(self, rc, err): self.returncode, self.stderr, self.stdout = rc, err, ""
+
+    def fake_run(cmd, env=None, **kw):
+        if "clone" in cmd:
+            urls.append(cmd[-2])
+            if not cmd[-2].endswith(".git"):
+                return P(128, "fatal: unable to access 'x': The requested URL returned error: 301")
+            return P(0, "")
+        return P(0, "")
+    monkeypatch.setattr(fetch.subprocess, "run", fake_run)
+    monkeypatch.setattr(fetch, "_dir_size", lambda d, limit: 0)
+    fetch.clone("http://gitlab.example.com/team/app", None, None, str(tmp_path / "d"), str(tmp_path), 30)
+    assert urls == ["http://gitlab.example.com/team/app", "http://gitlab.example.com/team/app.git"]
+
+
+def test_clone_redirect_with_dot_git_still_fails(monkeypatch, tmp_path):
+    monkeypatch.setattr(fetch, "assert_public_host", lambda url: ["140.82.112.3"])
+
+    class P:
+        returncode, stdout, stderr = 128, "", "fatal: The requested URL returned error: 301"
+    monkeypatch.setattr(fetch.subprocess, "run", lambda cmd, **kw: P())
+    with pytest.raises(fetch.FetchError, match="redirects"):
+        fetch.clone("http://gitlab.example.com/team/app.git", None, None, str(tmp_path / "d"), str(tmp_path), 30)

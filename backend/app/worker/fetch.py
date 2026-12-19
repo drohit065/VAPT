@@ -1,5 +1,6 @@
 """Fetch source code into a per-scan temporary folder. Read-only: nothing here builds or runs it."""
 import os
+import time
 import shutil
 import stat
 import subprocess
@@ -78,18 +79,33 @@ def clone(url: str, branch: str | None, token: str | None, dest: str, home: str,
            "clone", "--single-branch", "--no-tags", "--no-recurse-submodules"]
     if branch:
         cmd += ["--branch", branch]
-    cmd += ["--", url, dest]
-    try:
-        proc = subprocess.run(cmd, env=git_env(home, token), capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        raise FetchError("Cloning timed out.")
+    # Projects are stored without a trailing ".git". GitHub accepts that, but GitLab and others
+    # answer with a redirect to the ".git" path, which is not followed. So on a redirect the
+    # same URL is tried once more with ".git" added (same host, same path).
+    candidates = [url] if url.endswith(".git") else [url, url + ".git"]
+    deadline = time.monotonic() + timeout
+    for attempt, clone_url in enumerate(candidates):
+        left = deadline - time.monotonic()
+        if left <= 1:
+            raise FetchError("Cloning timed out.")
+        try:
+            proc = subprocess.run([*cmd, "--", clone_url, dest], env=git_env(home, token),
+                                  capture_output=True, text=True, timeout=left)
+        except subprocess.TimeoutExpired:
+            raise FetchError("Cloning timed out.")
+        redirected = any(f"error: {c}" in proc.stderr for c in ("301", "302", "307", "308"))
+        if proc.returncode == 0 or not redirected or attempt == len(candidates) - 1:
+            break
+        shutil.rmtree(dest, ignore_errors=True)
     if proc.returncode != 0:
         msg = scrub(proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else "git clone failed", token)
         if "Authentication failed" in proc.stderr or "could not read Username" in proc.stderr:
             msg = "Authentication failed. Check the repository URL and access token."
-        elif parts.scheme == "http" and any(f"error: {c}" in proc.stderr for c in ("301", "302", "307", "308")):
+        elif redirected and parts.scheme == "http":
             msg = ("The server redirects this http:// URL (usually to https://). "
                    "Redirects are not followed for safety; enter the https:// URL instead.")
+        elif redirected:
+            msg = "The server redirects this repository URL. Redirects are not followed for safety; check the URL."
         elif "not found in upstream" in proc.stderr or "Remote branch" in proc.stderr:
             msg = f"Branch '{branch}' was not found."
         raise FetchError(msg)
