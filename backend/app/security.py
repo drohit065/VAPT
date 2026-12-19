@@ -20,17 +20,19 @@ class ValidationError(ValueError):
 
 
 def validate_git_url(url: str) -> str:
-    """Return a normalised https Git URL or raise ValidationError.
+    """Return a normalised http(s) Git URL or raise ValidationError.
 
-    Rules: https only, host name (no IP literals), no embedded credentials, no query or
-    fragment, conservative character set. Never passed to a shell.
+    Rules: https:// or http://, host name (no IP literals), no embedded credentials, no query
+    or fragment, conservative character set. Never passed to a shell. Access tokens are only
+    ever sent over https:// (see git_url_allows_token).
     """
     url = (url or "").strip()
     if not url or len(url) > 1000 or any(c.isspace() for c in url):
         raise ValidationError("Enter a Git repository URL.")
     parts = urlsplit(url)
-    if parts.scheme.lower() != "https":
-        raise ValidationError("Only https:// Git URLs are allowed.")
+    scheme = parts.scheme.lower()
+    if scheme not in ("https", "http"):
+        raise ValidationError("Only https:// and http:// Git URLs are allowed.")
     if parts.username or parts.password or "@" in parts.netloc:
         raise ValidationError("Do not put credentials in the URL. Use the access token field.")
     if parts.query or parts.fragment:
@@ -48,9 +50,15 @@ def validate_git_url(url: str) -> str:
     port = parts.port  # raises ValueError on garbage
     if not _PATH_RE.match(parts.path or "") or ".." in parts.path:
         raise ValidationError("The URL path is not a valid repository path.")
-    netloc = host if port in (None, 443) else f"{host}:{port}"
+    default_port = 443 if scheme == "https" else 80
+    netloc = host if port in (None, default_port) else f"{host}:{port}"
     path = parts.path.rstrip("/")
-    return urlunsplit(("https", netloc, path, "", ""))
+    return urlunsplit((scheme, netloc, path, "", ""))
+
+
+def git_url_allows_token(url: str) -> bool:
+    """A token would travel unencrypted over http://, so it is only used with https://."""
+    return urlsplit(url).scheme.lower() == "https"
 
 
 def assert_public_host(url: str) -> list[str]:

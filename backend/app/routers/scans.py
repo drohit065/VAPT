@@ -29,6 +29,7 @@ from ..security import (
     target_project_name,
     validate_branch,
     validate_endpoints,
+    git_url_allows_token,
     validate_git_url,
     validate_targets,
 )
@@ -249,6 +250,10 @@ async def create_scan(
             raise HTTPException(400, str(e) or "Invalid Git URL")
         token_enc = None
         if token and token.strip():
+            if not git_url_allows_token(url):
+                raise HTTPException(400, "An access token can only be used with an https:// repository URL; "
+                                         "over http:// it would be sent unencrypted. Use the https:// URL, "
+                                         "or leave the token empty for a public repository.")
             if len(token) > 1000:
                 raise HTTPException(400, "Access token is too long")
             try:

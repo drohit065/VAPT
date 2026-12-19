@@ -14,14 +14,34 @@ from app.worker import fetch
     "https://github.com/org/repo",
     "https://github.com/org/repo.git",
     "https://gitlab.example.com/group/sub/repo",
+    "http://github.com/org/repo",
+    "http://git.example.com:8080/group/repo.git",
 ])
 def test_valid_urls(url):
-    assert validate_git_url(url).startswith("https://")
+    assert validate_git_url(url).split("://")[0] in ("https", "http")
+
+
+def test_http_url_keeps_scheme_and_port():
+    assert validate_git_url("http://git.example.com:80/a/b") == "http://git.example.com/a/b"
+    assert validate_git_url("http://git.example.com:8080/a/b") == "http://git.example.com:8080/a/b"
+    assert validate_git_url("https://git.example.com:443/a/b") == "https://git.example.com/a/b"
+
+
+def test_token_only_over_https():
+    from app.security import git_url_allows_token
+    assert git_url_allows_token("https://github.com/a/b")
+    assert not git_url_allows_token("http://github.com/a/b")
+
+
+def test_clone_refuses_token_over_http(monkeypatch, tmp_path):
+    monkeypatch.setattr(fetch, "assert_public_host", lambda url: ["140.82.112.3"])
+    with pytest.raises(fetch.FetchError, match="https://"):
+        fetch.clone("http://github.com/a/b", None, "secret-token", str(tmp_path / "d"), str(tmp_path), 10)
 
 
 @pytest.mark.parametrize("url", [
-    "http://github.com/org/repo",
     "git@github.com:org/repo.git",
+    "ftp://github.com/org/repo",
     "ssh://github.com/org/repo",
     "file:///etc/passwd",
     "https://user:pass@github.com/org/repo",

@@ -7,7 +7,7 @@ import zipfile
 from urllib.parse import urlsplit
 
 from ..config import get_settings
-from ..security import assert_public_host, scrub, validate_branch, validate_git_url
+from ..security import assert_public_host, git_url_allows_token, scrub, validate_branch, validate_git_url
 
 ASKPASS = os.path.join(os.path.dirname(__file__), "askpass.sh")
 
@@ -64,11 +64,15 @@ def clone(url: str, branch: str | None, token: str | None, dest: str, home: str,
     branch = validate_branch(branch)
     ips = assert_public_host(url)  # re-check at clone time (DNS can change after submission)
     parts = urlsplit(url)
+    if token and not git_url_allows_token(url):
+        raise FetchError("An access token can only be used with an https:// repository URL.")
     # Pin git's connection to the address just validated, so a second DNS answer (DNS rebinding)
     # cannot point the clone at an internal host.
-    pin = f"{parts.hostname}:{parts.port or 443}:{ips[0]}"
+    pin = f"{parts.hostname}:{parts.port or (443 if parts.scheme == 'https' else 80)}:{ips[0]}"
+    # Plain http is enabled only for an http:// URL the user entered; redirects stay disabled.
+    http_opt = ["-c", "protocol.http.allow=always"] if parts.scheme == "http" else []
 
-    cmd = ["git", *GIT_SAFE_OPTS, "-c", f"http.curloptResolve={pin}",
+    cmd = ["git", *GIT_SAFE_OPTS, *http_opt, "-c", f"http.curloptResolve={pin}",
            "clone", "--single-branch", "--no-tags", "--no-recurse-submodules"]
     if branch:
         cmd += ["--branch", branch]
@@ -81,6 +85,9 @@ def clone(url: str, branch: str | None, token: str | None, dest: str, home: str,
         msg = scrub(proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else "git clone failed", token)
         if "Authentication failed" in proc.stderr or "could not read Username" in proc.stderr:
             msg = "Authentication failed. Check the repository URL and access token."
+        elif parts.scheme == "http" and any(f"error: {c}" in proc.stderr for c in ("301", "302", "307", "308")):
+            msg = ("The server redirects this http:// URL (usually to https://). "
+                   "Redirects are not followed for safety; enter the https:// URL instead.")
         elif "not found in upstream" in proc.stderr or "Remote branch" in proc.stderr:
             msg = f"Branch '{branch}' was not found."
         raise FetchError(msg)

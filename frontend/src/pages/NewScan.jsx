@@ -126,7 +126,7 @@ export default function NewScan() {
             <>
               <div className="field">
                 <label htmlFor="url">Repository URL</label>
-                <input id="url" type="url" className="mono" placeholder="https://github.com/org/repo"
+                <input id="url" type="url" className="mono" placeholder="https://github.com/org/repo  (http:// also works)"
                        value={url} onChange={e => setUrl(e.target.value)} required />
               </div>
               <div className="grid2">
@@ -143,6 +143,7 @@ export default function NewScan() {
               </div>
               <p className="muted small" style={{ margin: 0 }}>
                 The token is encrypted while the scan waits in the queue, used once to clone, then deleted. It is never shown again or written to logs.
+                {/^http:\/\//i.test(url.trim()) && <> A token is only sent over https://, so leave it empty for an http:// repository.</>}
               </p>
             </>
           ) : mode === 'image' ? (
