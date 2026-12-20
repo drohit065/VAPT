@@ -266,6 +266,82 @@ def _responsive(xml_text: str) -> set[str]:
     return out
 
 
+def _ports_from_spec(spec: str) -> list[int]:
+    out = []
+    for part in (spec or "").split(","):
+        part = part.strip()
+        if "-" in part:
+            a, b = part.split("-", 1)
+            if a.isdigit() and b.isdigit():
+                out.extend(range(int(a), int(b) + 1))
+        elif part.isdigit():
+            out.append(int(part))
+    return out
+
+
+def port_ranges(ports) -> str:
+    """[80, 8080, 8081, 8082] -> '80, 8080-8082'"""
+    ports = sorted(set(ports))
+    parts, i = [], 0
+    while i < len(ports):
+        j = i
+        while j + 1 < len(ports) and ports[j + 1] == ports[j] + 1:
+            j += 1
+        parts.append(str(ports[i]) if i == j else f"{ports[i]}-{ports[j]}")
+        i = j + 1
+    return ", ".join(parts)
+
+
+def _closed(xml_text: str) -> dict[str, dict]:
+    """{ip: {"ports": [...known closed ports], "count": total closed}} from nmap XML."""
+    out = {}
+    for h in ET.fromstring(xml_text).iter("host"):
+        addr = next((a.get("addr") for a in h.iter("address") if a.get("addrtype") in ("ipv4", "ipv6")), None)
+        if not addr:
+            continue
+        ports, count = [], 0
+        for p in h.iter("port"):
+            st = p.find("state")
+            if st is not None and st.get("state") == "closed":
+                ports.append(int(p.get("portid")))
+                count += 1
+        for e in h.iter("extraports"):
+            if e.get("state") != "closed":
+                continue
+            count += int(e.get("count") or 0)
+            for r in e.iter("extrareasons"):
+                ports.extend(_ports_from_spec(r.get("ports") or ""))
+        if count:
+            out[addr] = {"ports": sorted(set(ports)), "count": count}
+    return out
+
+
+def closed_port_finding(host: str, ip: str, closed: dict) -> dict:
+    """Ports the firewall lets through from the internet while nothing listens on them (TCP reset)."""
+    ports, count = closed["ports"], closed["count"]
+    where = ip if host == ip else f"{host} ({ip})"
+    listed = port_ranges(ports) if ports and len(ports) == count else ""
+    if count > 200:
+        title = f"No firewall filtering: {count} TCP ports answer from the internet"
+        what = (f"{where} replied 'closed' on {count} TCP ports instead of ignoring them, so no network firewall "
+                "(cloud security group / NSG) filters traffic to this server, or a rule allows everything.")
+    else:
+        title = f"{count} port(s) allowed through the firewall with no service running"
+        what = (f"{where} replied 'closed' on {count} TCP port(s)" + (f" ({listed})" if listed else "")
+                + ": the firewall lets this traffic in from the internet, but nothing is listening yet.")
+    return make_finding(
+        severity="Low", title=title, file_path=f"{where} ({listed or str(count) + ' ports'})/tcp", line=None,
+        snippet=f"{ip}: {count} closed TCP port(s)" + (f": {listed}" if listed else ""),
+        description=what + " Nothing is exposed today, which is why these ports have no other findings.",
+        check="ports", scanner="nmap", rule_id="ports.firewall-allows-unused", cwe="CWE-668", owasp=A05,
+        exploitation="Any service started on one of these ports later (a debug server, a database, a new "
+                     "container) becomes reachable from the whole internet immediately, without anyone "
+                     "changing the firewall.",
+        recommendation="Remove these ports from the firewall rule (Azure NSG, AWS security group) and allow only "
+                       "the ports that serve a public purpose, or limit them to trusted source IPs / a VPN.",
+    )
+
+
 SILENT = ("no response on any port: a firewall drops traffic from this scanner (e.g. an Azure NSG or AWS security "
           "group that allows only some source IPs) or the server is down. This is NOT a clean result: allow the "
           "scanner's public IP in the firewall and scan again")
@@ -294,6 +370,7 @@ def run_host_ports(addresses, out_dir, home, budget, run_tool, full=False) -> tu
     four = [ip for ip in ips if ":" not in ip]
     inventory: dict[str, list[dict]] = {}
     responded: set[str] = set()
+    closed: dict[str, dict] = {}
     for fam, group in (("4", four), ("6", six)):
         if not group:
             continue
@@ -309,6 +386,7 @@ def run_host_ports(addresses, out_dir, home, budget, run_tool, full=False) -> tu
                 with open(sweep, encoding="utf-8", errors="replace") as fh:
                     text = fh.read()
                 responded |= _responsive(text)
+                closed.update(_closed(text))
                 for ports in _by_ip(text).values():
                     found_ports.update(p["port"] for p in ports)
             if not found_ports:
@@ -326,6 +404,8 @@ def run_host_ports(addresses, out_dir, home, budget, run_tool, full=False) -> tu
                 text = fh.read()
             inventory.update(_by_ip(text))
             responded |= _responsive(text)
+            if not full:
+                closed.update(_closed(text))
     silent = [a for a in addresses if a["ip"] not in responded]
     if silent and len(silent) == len(addresses):
         raise RuntimeError(("No address answered: " if len(addresses) > 1 else f"{addresses[0]['ip']}: ") + SILENT + ".")
@@ -342,6 +422,11 @@ def run_host_ports(addresses, out_dir, home, budget, run_tool, full=False) -> tu
             notes.append(f"{name}: {SILENT}.")
             continue
         notes.append(f"Open TCP ports on {name}: {services or 'none found'}")
+        if closed.get(a["ip"]) and not a["private"]:
+            findings.append(closed_port_finding(label, a["ip"], closed[a["ip"]]))
+            c = closed[a["ip"]]
+            shown = port_ranges(c["ports"]) if c["ports"] and len(c["ports"]) == c["count"] else f"{c['count']} ports"
+            notes.append(f"Allowed through the firewall but nothing running on {name}: {shown}")
     up = sum(1 for a in addresses if inventory.get(a["ip"]))
     quiet = f"; {len(silent)} did not respond at all" if silent else ""
     scope = "all 65,535 TCP ports" if full else "~1,300 common TCP ports"

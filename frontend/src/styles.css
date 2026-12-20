@@ -892,3 +892,8 @@ html[data-ui="dark"] { --live: rgb(var(--a-rgb, 127,211,217)); }
   .lp-bar .seg-running::after { width: 50%; transform: none; }
 }
 
+
+/* Report: scan scope and limitations */
+.scope-card h2 { margin-bottom: 8px; }
+.scope-card ul { margin: 0; padding-left: 20px; color: var(--muted); font-size: 13px; line-height: 1.55; }
+.scope-card li + li { margin-top: 4px; }

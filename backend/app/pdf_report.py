@@ -469,6 +469,8 @@ def build_pdf(scan: dict, findings: list[dict]) -> bytes:
         story += [Paragraph("AI review summary", S["h2"]), _p(scan["ai_summary"])]
     if scan.get("notes"):
         story += [Paragraph("Scan notes", S["h2"])] + [_p(f"- {n}", "small") for n in scan["notes"]]
+    if scan.get("scope"):
+        story += [Paragraph("Scan scope and limitations", S["h2"])] + [_p(f"- {n}", "small") for n in scan["scope"]]
     if meta:
         story += _metadata_section(meta, width)
 

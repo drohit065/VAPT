@@ -669,6 +669,12 @@ export default function ScanReport() {
       {scan.notes?.length > 0 && (
         <div className="info">{scan.notes.map((n, i) => <div key={i}>{n}</div>)}</div>
       )}
+      {scan.scope?.length > 0 && (
+        <div className="card scope-card">
+          <h2>Scan scope and limitations</h2>
+          <ul>{scan.scope.map((s, i) => <li key={i}>{s}</li>)}</ul>
+        </div>
+      )}
       <MetaCard meta={scan.meta} />
       <SonarCard sonar={scan.meta?.sonar} busy={busy === 'sonar'} onDownload={() => exportAs('sonar')} />
 

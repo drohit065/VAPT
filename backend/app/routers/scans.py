@@ -15,6 +15,7 @@ from ..auth import CurrentUser, audit, client_ip, require_role, require_user
 from ..config import get_settings
 from ..db import get_db
 from ..models import Finding, Project, Scan
+from ..scope import scan_scope
 from ..security import (
     ValidationError,
     assert_public_host,
@@ -381,6 +382,7 @@ def _scan_detail(scan: Scan) -> dict:
         diff=scan.diff or {},
         meta=_report_meta(scan),
         options=scan.options or {},
+        scope=scan_scope(scan.project.source_type, scan.checks, scan.options),
         statuses=STATUSES,
         suppressed={k: sum(1 for f in scan.findings if f.status == k)
                     for k in ("false_positive", "accepted_risk", "fixed")},

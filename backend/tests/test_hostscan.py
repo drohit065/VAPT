@@ -282,3 +282,61 @@ def test_default_port_scan_single_phase(tmp_path):
     _, detail, _, _ = infra.run_host_ports(addrs, str(tmp_path), str(tmp_path), lambda: 3600, run_tool)
     assert len(calls) == 1 and calls[0][calls[0].index("-p") + 1] == infra.PORT_SPEC
     assert "~1,300" in detail
+
+
+def _closed_xml(ip, open_ports, closed_ports, filtered=65000, extra_closed_spec=None, extra_closed_count=0):
+    rows = "".join(f'<port protocol="tcp" portid="{n}"><state state="open"/><service name="http"/></port>' for n in open_ports)
+    rows += "".join(f'<port protocol="tcp" portid="{n}"><state state="closed"/></port>' for n in closed_ports)
+    ext = f'<extraports state="filtered" count="{filtered}"/>'
+    if extra_closed_count:
+        ext += (f'<extraports state="closed" count="{extra_closed_count}"><extrareasons reason="conn-refused" '
+                f'count="{extra_closed_count}" proto="tcp" ports="{extra_closed_spec}"/></extraports>')
+    return (f'<nmaprun><host><status state="up"/><address addr="{ip}" addrtype="ipv4"/>'
+            f'<ports>{ext}{rows}</ports></host></nmaprun>')
+
+
+def test_port_ranges_and_closed_parsing():
+    assert infra.port_ranges([8089, 80, 8080, 8081, 8082, 8083]) == "80, 8080-8083, 8089"
+    c = infra._closed(_closed_xml("1.2.3.4", [80], [8080, 8081, 8089], extra_closed_spec="9000-9002",
+                                  extra_closed_count=3))
+    assert c["1.2.3.4"] == {"ports": [8080, 8081, 8089, 9000, 9001, 9002], "count": 6}
+    assert infra._closed(_closed_xml("1.2.3.4", [80], [])) == {}
+
+
+def test_firewall_allowed_unused_ports_reported(tmp_path):
+    closed = [8080, 8081, 8082, 8083, 8084, 8085, 8086, 8087, 8089]
+
+    def run_tool(cmd, out_dir, home, timeout):
+        xml = cmd[cmd.index("-oX") + 1]
+        if "-p-" in cmd:
+            open(xml, "w").write(_closed_xml("8.8.8.8", [80, 9200], closed))
+        else:
+            open(xml, "w").write(_closed_xml("8.8.8.8", [80, 9200], []))
+
+    addrs = [{"target": "8.8.8.8", "ip": "8.8.8.8", "private": False}]
+    found, _, notes, _ = infra.run_host_ports(addrs, str(tmp_path), str(tmp_path), lambda: 3600, run_tool, full=True)
+    fw = [f for f in found if f["rule_id"] == "ports.firewall-allows-unused"]
+    assert len(fw) == 1 and fw[0]["severity"] == "Low"
+    assert "9 port(s) allowed through the firewall" in fw[0]["title"]
+    assert "8080-8087, 8089" in fw[0]["description"]
+    assert any("Allowed through the firewall" in n and "8080-8087, 8089" in n for n in notes)
+    # private addresses: closed ports inside a network are normal, no finding
+    addrs[0]["private"] = True
+    found, _, _, _ = infra.run_host_ports(addrs, str(tmp_path), str(tmp_path), lambda: 3600, run_tool, full=True)
+    assert not [f for f in found if f["rule_id"] == "ports.firewall-allows-unused"]
+
+
+def test_no_firewall_at_all():
+    f = infra.closed_port_finding("8.8.8.8", "8.8.8.8", {"ports": [], "count": 1290})
+    assert f["title"].startswith("No firewall filtering: 1290")
+
+
+def test_scan_scope():
+    from app.scope import scan_scope
+    s = scan_scope("host", {"host_ports": True, "openvas": False}, {"full_ports": False})
+    text = " ".join(s)
+    assert "about 1,300 common TCP ports" in text and "full port scan" in text and "scheduled re-scan" in text
+    assert "all 65,535" in " ".join(scan_scope("host", {"host_ports": True}, {"full_ports": True}))
+    assert "Git history" in " ".join(scan_scope("zip", {}, {}))
+    for t in ("git", "url", "image"):
+        assert len(scan_scope(t, {}, {})) >= 2
