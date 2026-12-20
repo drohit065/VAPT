@@ -162,6 +162,7 @@ async def create_scan(
     login_check_url: str | None = Form(None),
     image_ref: str | None = Form(None),
     target_hosts: str | None = Form(None),
+    full_ports: str | None = Form(None),
     registry_user: str | None = Form(None),
     registry_password: str | None = Form(None),
     checks: str | None = Form(None),
@@ -199,8 +200,12 @@ async def create_scan(
         priv = [a["ip"] for a in addrs if a["private"]]
         if priv:
             notes.append(f"{len(priv)} private address(es) allowed by the admin's Server scan ranges.")
+        host_opts = {"addresses": len(addrs)}
+        if (full_ports or "").lower() in ("1", "true", "yes", "on") and check_cfg.get("host_ports"):
+            host_opts["full_ports"] = True
+            notes.append("Full port scan: all 65,535 TCP ports (slower).")
         scan = Scan(project_id=project.id, checks=check_cfg, notes=notes, status="queued",
-                    options={"addresses": len(addrs)})
+                    options=host_opts)
         db.add(scan)
         db.commit()
         return created(scan, project)

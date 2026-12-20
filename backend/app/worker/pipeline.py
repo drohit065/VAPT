@@ -682,6 +682,8 @@ def run_scan(scan_id: int) -> None:
                 host_addrs = hostscan.resolve_targets(entries, ranges, hostscan.own_networks())
             except hostscan.ValidationError as e:
                 raise FetchError(str(e))
+            if any(not a["private"] for a in host_addrs) and not hostscan.internet_reachable():
+                raise FetchError(hostscan.NO_INTERNET)
             scan.languages, scan.frameworks = [], []
             db.commit()
             scan_root, has_git = None, False
@@ -758,7 +760,8 @@ def run_scan(scan_id: int) -> None:
             return found, detail
 
         def run_host_ports():
-            found, detail, port_notes, inv = infra.run_host_ports(host_addrs, out_dir, home, budget, run_tool)
+            found, detail, port_notes, inv = infra.run_host_ports(
+                host_addrs, out_dir, home, budget, run_tool, full=bool((scan.options or {}).get("full_ports")))
             inventory.update(inv)
             notes.extend(port_notes)
             return found, detail

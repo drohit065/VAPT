@@ -13,6 +13,7 @@ export default function NewScan() {
   const [file, setFile] = useState(null)
   const [targets, setTargets] = useState('')
   const [hosts, setHosts] = useState('')
+  const [fullPorts, setFullPorts] = useState(false)
   const [authorized, setAuthorized] = useState(false)
   const [authA, setAuthA] = useState('')
   const [authB, setAuthB] = useState('')
@@ -88,6 +89,7 @@ export default function NewScan() {
       if (regPass.trim()) form.append('registry_password', regPass.trim())
     } else if (mode === 'host') {
       form.append('target_hosts', hosts)
+      if (fullPorts) form.append('full_ports', 'true')
       form.append('authorized', authorized ? 'true' : 'false')
     } else if (mode === 'url') {
       form.append('target_urls', targets)
@@ -182,6 +184,13 @@ export default function NewScan() {
                           placeholder={'203.0.113.10\nserver.example.com\n10.0.1.0/28'}
                           value={hosts} onChange={e => setHosts(e.target.value)} />
               </div>
+              <label className="full-ports">
+                <input type="checkbox" checked={fullPorts} onChange={e => setFullPorts(e.target.checked)} />
+                <span>
+                  <strong>Full port scan</strong> — check all 65,535 TCP ports instead of the ~1,300 common ones.
+                  <span className="muted"> Slower: about 5–15 minutes per server (up to ~30 behind strict firewalls).</span>
+                </span>
+              </label>
               <label className="consent">
                 <input type="checkbox" checked={authorized} onChange={e => setAuthorized(e.target.checked)} />
                 <span>I own these servers or have written permission to security-test them.</span>

@@ -254,13 +254,38 @@ def _by_ip(xml_text: str) -> dict[str, list[dict]]:
     return out
 
 
+def _responsive(xml_text: str) -> set[str]:
+    """IPs that answered on at least one port (open, or closed = TCP reset). All-filtered hosts are silent."""
+    out = set()
+    for h in ET.fromstring(xml_text).iter("host"):
+        addr = next((a.get("addr") for a in h.iter("address") if a.get("addrtype") in ("ipv4", "ipv6")), None)
+        states = [p.find("state").get("state") for p in h.iter("port") if p.find("state") is not None]
+        states += [e.get("state") for e in h.iter("extraports")]
+        if addr and any(s in ("open", "closed") for s in states):
+            out.add(addr)
+    return out
+
+
+SILENT = ("no response on any port: a firewall drops traffic from this scanner (e.g. an Azure NSG or AWS security "
+          "group that allows only some source IPs) or the server is down. This is NOT a clean result: allow the "
+          "scanner's public IP in the firewall and scan again")
+
+
 def is_tls_port(p: dict) -> bool:
     return p.get("tunnel") == "ssl" or p["service"] in ("https", "ssl", "imaps", "pop3s", "smtps", "ldaps", "ftps") \
         or p["port"] in (443, 465, 636, 853, 993, 995, 8443)
 
 
-def run_host_ports(addresses, out_dir, home, budget, run_tool) -> tuple[list[dict], str, list[str], dict]:
-    """addresses: [{"target", "ip", "private"}]. Returns (findings, detail, notes, {ip: open ports})."""
+def full_sweep_cmd(xml: str, timeout_s: int) -> list[str]:
+    """Phase 1 of a full scan: which of all 65,535 TCP ports are open (no version detection)."""
+    return ["nmap", "-sT", "-Pn", "-n", "-p-", "-T4", "--min-rate", "800", "--max-retries", "1",
+            "--host-timeout", f"{timeout_s}s", "-oX", xml]
+
+
+def run_host_ports(addresses, out_dir, home, budget, run_tool, full=False) -> tuple[list[dict], str, list[str], dict]:
+    """addresses: [{"target", "ip", "private"}]. Returns (findings, detail, notes, {ip: open ports}).
+
+    full=True sweeps all 65,535 TCP ports first, then reads service versions only on the open ones."""
     if budget() < 120:
         raise TimeoutError("not enough time left for the port scan")
     out = os.path.join(out_dir, "host-ports.xml")
@@ -268,18 +293,42 @@ def run_host_ports(addresses, out_dir, home, budget, run_tool) -> tuple[list[dic
     six = [ip for ip in ips if ":" in ip]
     four = [ip for ip in ips if ":" not in ip]
     inventory: dict[str, list[dict]] = {}
+    responded: set[str] = set()
     for fam, group in (("4", four), ("6", six)):
         if not group:
             continue
         xml = out.replace(".xml", f"-v{fam}.xml")
-        cmd = ["nmap", "-sT", "-Pn", "-n", "-p", PORT_SPEC, "-sV", "--version-light", "-T4",
+        spec = PORT_SPEC
+        if full:
+            sweep = out.replace(".xml", f"-v{fam}-all.xml")
+            t = int(max(120, min(budget() - 300, 2700)))
+            cmd = full_sweep_cmd(sweep, t) + (["-6"] if fam == "6" else [])
+            run_tool(cmd + group, out_dir, home, min(budget(), t + 120))
+            found_ports = set()
+            if os.path.exists(sweep):
+                with open(sweep, encoding="utf-8", errors="replace") as fh:
+                    text = fh.read()
+                responded |= _responsive(text)
+                for ports in _by_ip(text).values():
+                    found_ports.update(p["port"] for p in ports)
+            if not found_ports:
+                continue
+            spec = ",".join(str(p) for p in sorted(found_ports))
+            if budget() < 90:
+                raise TimeoutError("not enough time left to identify services on the open ports")
+        cmd = ["nmap", "-sT", "-Pn", "-n", "-p", spec, "-sV", "--version-light", "-T4",
                "--max-retries", "1", "--host-timeout", f"{int(max(60, min(budget() - 60, 1800)))}s", "-oX", xml]
         if fam == "6":
             cmd.append("-6")
         run_tool(cmd + group, out_dir, home, min(budget(), 1860))
         if os.path.exists(xml):
             with open(xml, encoding="utf-8", errors="replace") as fh:
-                inventory.update(_by_ip(fh.read()))
+                text = fh.read()
+            inventory.update(_by_ip(text))
+            responded |= _responsive(text)
+    silent = [a for a in addresses if a["ip"] not in responded]
+    if silent and len(silent) == len(addresses):
+        raise RuntimeError(("No address answered: " if len(addresses) > 1 else f"{addresses[0]['ip']}: ") + SILENT + ".")
     findings, notes = [], []
     for a in addresses:
         ports = inventory.get(a["ip"], [])
@@ -288,10 +337,16 @@ def run_host_ports(addresses, out_dir, home, budget, run_tool) -> tuple[list[dic
         services = ", ".join(f"{p['port']}/{p['service'] or '?'}"
                              + (f" ({' '.join(x for x in (p['product'], p['version']) if x)})"
                                 if p["product"] else "") for p in ports)
-        notes.append(f"Open TCP ports on {a['ip']}" + (f" ({a['target']})" if a['target'] != a['ip'] else "")
-                     + f": {services or 'none found'}")
+        name = a["ip"] + (f" ({a['target']})" if a["target"] != a["ip"] else "")
+        if a["ip"] not in responded:
+            notes.append(f"{name}: {SILENT}.")
+            continue
+        notes.append(f"Open TCP ports on {name}: {services or 'none found'}")
     up = sum(1 for a in addresses if inventory.get(a["ip"]))
-    return findings, f"{len(findings)} issue(s); open ports on {up} of {len(addresses)} address(es)", notes, inventory
+    quiet = f"; {len(silent)} did not respond at all" if silent else ""
+    scope = "all 65,535 TCP ports" if full else "~1,300 common TCP ports"
+    return (findings, f"{len(findings)} issue(s); open ports on {up} of {len(addresses)} address(es) ({scope}){quiet}",
+            notes, inventory)
 
 
 def run_host_tls(addresses, inventory, out_dir, home, budget, run_tool) -> tuple[list[dict], str]:

@@ -265,3 +265,14 @@ def test_api_host_scan_and_allow_list(client, monkeypatch):
     sid = client.post("/api/scans", headers=h, data=form).json()["id"]
     scan = client.get(f"/api/scans/{sid}", headers=h).json()
     assert scan["checks"].get("openvas") is False
+    # full port scan option: stored on the scan and noted
+    form.update(target_hosts="8.8.4.4", checks='{"host_ports": true}', full_ports="true")
+    sid = client.post("/api/scans", headers=h, data=form).json()["id"]
+    from app.db import SessionLocal
+    from app.models import Scan
+    with SessionLocal() as db:
+        assert db.get(Scan, sid).options.get("full_ports") is True
+    form.update(checks='{"host_ports": false, "host_tls": true}')
+    sid = client.post("/api/scans", headers=h, data=form).json()["id"]
+    with SessionLocal() as db:
+        assert not db.get(Scan, sid).options.get("full_ports")

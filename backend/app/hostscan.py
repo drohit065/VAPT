@@ -172,3 +172,22 @@ def resolve_targets(entries: list[str], allowed_private: list[str], blocked_nets
 def project_name(entries: list[str]) -> str:
     first = entries[0]
     return first if len(entries) == 1 else f"{first} +{len(entries) - 1}"
+
+
+INTERNET_PROBES = (("1.1.1.1", 443), ("8.8.8.8", 443), ("9.9.9.9", 443))
+
+
+def internet_reachable(probes=INTERNET_PROBES, timeout: float = 4.0, connect=socket.create_connection) -> bool:
+    """True if this scanner can open a TCP connection to at least one well-known public address."""
+    for host, port in probes:
+        try:
+            connect((host, port), timeout).close()
+            return True
+        except OSError:
+            continue
+    return False
+
+
+NO_INTERNET = ("This scanner has no internet access, so public addresses cannot be reached and every port would "
+               "look closed. Fix the scanner server's outbound network (or scan from a server that has internet "
+               "access) and run the scan again.")

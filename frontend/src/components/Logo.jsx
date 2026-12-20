@@ -12,14 +12,15 @@ export function ShieldMark({ size = 28, className = '', spin = true }) {
         </linearGradient>
       </defs>
       <path d="M24 2 44 9v17c0 13.5-8.6 23-20 28C12.6 49 4 39.5 4 26V9L24 2Z" fill={`url(#${id})`} />
-      <circle cx="24" cy="28" r="13" fill="none" stroke="#fff" strokeOpacity=".35" strokeWidth="2" />
-      <circle cx="24" cy="28" r="7" fill="none" stroke="#fff" strokeOpacity=".35" strokeWidth="2" />
+      <path d="M24 4.6 41.6 10.8V26c0 12.2-7.6 20.9-17.6 25.6C14 46.9 6.4 38.2 6.4 26V10.8L24 4.6Z" fill="none" stroke="#fff" strokeOpacity=".28" strokeWidth="1.2" />
+      <circle cx="24" cy="28" r="13" fill="none" stroke="#fff" strokeOpacity=".6" strokeWidth="2" />
+      <circle cx="24" cy="28" r="7" fill="none" stroke="#fff" strokeOpacity=".6" strokeWidth="2" />
       <g className={spin ? 'radar-sweep' : undefined}>
-        <path d="M24 28 L24 15 A13 13 0 0 1 35.3 21.5 Z" fill="#fff" fillOpacity=".35" />
-        <path d="M24 28 35.3 21.5" stroke="#fff" strokeWidth="2.6" strokeLinecap="round" />
+        <path d="M24 28 L24 15 A13 13 0 0 1 35.3 21.5 Z" fill="#fff" fillOpacity=".5" />
+        <path d="M24 28 35.3 21.5" stroke="#fff" strokeWidth="3" strokeLinecap="round" />
       </g>
-      <circle cx="24" cy="28" r="2.6" fill="#fff" />
-      <circle className="radar-blip" cx="30" cy="33" r="2.2" fill="#ff8a7a" />
+      <circle cx="24" cy="28" r="3" fill="#fff" />
+      <circle className="radar-blip" cx="30" cy="33" r="2.6" fill="#ff8a7a" />
     </svg>
   )
 }

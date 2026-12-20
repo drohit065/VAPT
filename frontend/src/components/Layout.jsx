@@ -52,13 +52,13 @@ export default function Layout() {
   return (
     <div className="app">
       <header className="topbar">
-        <div className="brand"><ShieldMark size={26} /><BrandName /></div>
+        <div className="brand"><ShieldMark size={30} /><BrandName /></div>
         <button onClick={() => setOpen(o => !o)} aria-expanded={open} aria-label="Menu">
           {open ? 'Close' : 'Menu'}
         </button>
       </header>
       <aside className={`sidebar${open ? ' open' : ''}`}>
-        <div className="brand"><ShieldMark size={26} /><BrandName /></div>
+        <div className="brand"><ShieldMark size={36} /><BrandName /></div>
         <nav className="nav">
           <div className="nav-section">Security</div>
           <Item to="/" icon="dashboard" end>Dashboard</Item>

@@ -191,3 +191,94 @@ def test_gmp_client_reads_split_responses(tmp_path):
 def test_gmp_connect_error(tmp_path):
     with pytest.raises(openvas.OpenVASError, match="Cannot connect"):
         openvas.GMP(str(tmp_path / "none.sock"))
+
+
+def _nmap_xml(ip, ports, extra=None):
+    rows = "".join(f'<port protocol="tcp" portid="{n}"><state state="open"/><service name="{svc}"/></port>'
+                   for n, svc in ports)
+    if extra:
+        rows = f'<extraports state="{extra}" count="1000"/>' + rows
+    return (f'<nmaprun><host><status state="up"/><address addr="{ip}" addrtype="ipv4"/>'
+            f'<ports>{rows}</ports></host></nmaprun>')
+
+
+def test_full_port_scan_two_phases(tmp_path):
+    calls = []
+
+    def run_tool(cmd, out_dir, home, timeout):
+        calls.append(cmd)
+        xml = cmd[cmd.index("-oX") + 1]
+        if "-p-" in cmd:
+            open(xml, "w").write(_nmap_xml("8.8.8.8", [(22, "ssh"), (31337, "")]))
+        else:
+            open(xml, "w").write(_nmap_xml("8.8.8.8", [(22, "ssh"), (31337, "http")]))
+
+    addrs = [{"target": "8.8.8.8", "ip": "8.8.8.8", "private": False}]
+    _, detail, notes, inv = infra.run_host_ports(addrs, str(tmp_path), str(tmp_path), lambda: 3600, run_tool, full=True)
+    assert len(calls) == 2
+    assert "-p-" in calls[0] and "-sV" not in calls[0]
+    assert calls[1][calls[1].index("-p") + 1] == "22,31337" and "-sV" in calls[1]
+    assert {p["port"] for p in inv["8.8.8.8"]} == {22, 31337}
+    assert "all 65,535" in detail and "31337" in notes[0]
+
+
+def test_full_port_scan_nothing_open_skips_version_scan(tmp_path):
+    calls = []
+
+    def run_tool(cmd, out_dir, home, timeout):
+        calls.append(cmd)
+        open(cmd[cmd.index("-oX") + 1], "w").write(_nmap_xml("8.8.8.8", [], extra="closed"))
+
+    addrs = [{"target": "8.8.8.8", "ip": "8.8.8.8", "private": False}]
+    _, detail, notes, inv = infra.run_host_ports(addrs, str(tmp_path), str(tmp_path), lambda: 3600, run_tool, full=True)
+    assert len(calls) == 1 and inv == {} and "none found" in notes[0]
+
+
+def test_silent_host_is_not_reported_as_clean(tmp_path):
+    def run_tool(cmd, out_dir, home, timeout):
+        xml = cmd[cmd.index("-oX") + 1]
+        if "8.8.4.4" in cmd:  # one host answers, the other drops everything
+            open(xml, "w").write(_nmap_xml("8.8.8.8", [(443, "https")]) .replace("</nmaprun>", "")
+                                 + _nmap_xml("8.8.4.4", [], extra="filtered").replace("<nmaprun>", ""))
+
+    addrs = [{"target": "8.8.8.8", "ip": "8.8.8.8", "private": False},
+             {"target": "8.8.4.4", "ip": "8.8.4.4", "private": False}]
+    _, detail, notes, _ = infra.run_host_ports(addrs, str(tmp_path), str(tmp_path), lambda: 3600, run_tool)
+    assert "1 did not respond" in detail
+    assert "none found" not in notes[1] and "NOT a clean result" in notes[1]
+    with pytest.raises(RuntimeError, match="no response on any port"):
+        infra.run_host_ports(addrs[1:], str(tmp_path), str(tmp_path), lambda: 3600,
+                             lambda c, *a: open(c[c.index("-oX") + 1], "w").write(_nmap_xml("8.8.4.4", [], extra="filtered")))
+
+
+def test_internet_reachable():
+    class Conn:
+        def close(self):
+            pass
+
+    def down(addr, timeout):
+        raise OSError("timed out")
+
+    seen = []
+
+    def second_ok(addr, timeout):
+        seen.append(addr)
+        if len(seen) < 2:
+            raise OSError("unreachable")
+        return Conn()
+
+    assert hostscan.internet_reachable(connect=down) is False
+    assert hostscan.internet_reachable(connect=second_ok) is True and len(seen) == 2
+
+
+def test_default_port_scan_single_phase(tmp_path):
+    calls = []
+
+    def run_tool(cmd, out_dir, home, timeout):
+        calls.append(cmd)
+        open(cmd[cmd.index("-oX") + 1], "w").write(_nmap_xml("8.8.8.8", [(443, "https")]))
+
+    addrs = [{"target": "8.8.8.8", "ip": "8.8.8.8", "private": False}]
+    _, detail, _, _ = infra.run_host_ports(addrs, str(tmp_path), str(tmp_path), lambda: 3600, run_tool)
+    assert len(calls) == 1 and calls[0][calls[0].index("-p") + 1] == infra.PORT_SPEC
+    assert "~1,300" in detail
