@@ -34,6 +34,22 @@ def config_from_scan(scan: Scan) -> dict:
     return {"checks": checks, "branch": scan.branch, "options": opts, "authz_with_creds": authz}
 
 
+def scan_from_config(p: Project, cfg: dict, what: str, extra_notes: list[str] | None = None) -> Scan:
+    """A queued scan that repeats cfg (from config_from_scan) with the project's saved credentials, if any."""
+    checks = dict(cfg["checks"])
+    options = dict(cfg.get("options") or {})
+    if p.schedule_creds_enc:
+        note = f"{what} with the project's saved credentials."
+        if p.source_type == "url" and cfg.get("authz_with_creds"):
+            checks["authz"] = True
+            options["auth_a"] = True
+    else:
+        note = (f"{what} without credentials (none are saved for this project, so "
+                "private repositories, logged-in pages or private images are not reachable).")
+    return Scan(project_id=p.id, status="queued", checks=checks, branch=cfg.get("branch"), options=options,
+                git_token_enc=p.schedule_creds_enc, notes=[note] + (extra_notes or []))
+
+
 def enqueue_due(db, now: datetime | None = None) -> list[int]:
     """Queue a scan for every project whose schedule is due. Returns the new scan ids."""
     now = now or datetime.now(timezone.utc)
@@ -49,18 +65,7 @@ def enqueue_due(db, now: datetime | None = None) -> list[int]:
         cfg = p.schedule_config or {}
         if busy or not cfg.get("checks"):
             continue
-        checks = dict(cfg["checks"])
-        options = dict(cfg.get("options") or {})
-        if p.schedule_creds_enc:
-            note = f"Scheduled {p.schedule} scan with the project's saved credentials."
-            if p.source_type == "url" and cfg.get("authz_with_creds"):
-                checks["authz"] = True
-                options["auth_a"] = True
-        else:
-            note = (f"Scheduled {p.schedule} scan without credentials (none are saved for this project, so "
-                    "private repositories, logged-in pages or private images are not reachable).")
-        scan = Scan(project_id=p.id, status="queued", checks=checks, branch=cfg.get("branch"), options=options,
-                    git_token_enc=p.schedule_creds_enc, notes=[note])
+        scan = scan_from_config(p, cfg, f"Scheduled {p.schedule} scan")
         db.add(scan)
         db.flush()
         created.append(scan.id)

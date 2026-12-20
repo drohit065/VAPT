@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { api } from '../api.js'
 import LoginFields, { EMPTY_LOGIN, loginPayload } from '../components/LoginFields.jsx'
 
 export default function NewScan() {
   const [meta, setMeta] = useState(null)
-  const [mode, setMode] = useState('git')
+  const [params] = useSearchParams()
+  const [mode, setMode] = useState(() => (['git', 'zip', 'url', 'image', 'host'].includes(params.get('mode')) ? params.get('mode') : 'git'))
   const [url, setUrl] = useState('')
   const [branch, setBranch] = useState('')
   const [token, setToken] = useState('')

@@ -276,3 +276,38 @@ def test_api_host_scan_and_allow_list(client, monkeypatch):
     sid = client.post("/api/scans", headers=h, data=form).json()["id"]
     with SessionLocal() as db:
         assert not db.get(Scan, sid).options.get("full_ports")
+
+
+def test_rescan_now(client, monkeypatch):
+    import ipaddress
+
+    from app import hostscan
+    from app.db import SessionLocal
+    from app.models import Project, Scan
+    tok = client.post("/api/auth/login", json={"username": "admin", "password": "builtin-admin-password-123"})
+    h = {"Authorization": f"Bearer {tok.json()['access_token']}"}
+    monkeypatch.setattr(hostscan, "own_networks", lambda *a: [ipaddress.ip_network("172.18.0.0/16")])
+    form = {"source_type": "host", "target_hosts": "1.0.0.1", "authorized": "true",
+            "checks": '{"host_ports": true, "host_tls": false}', "full_ports": "true"}
+    first = client.post("/api/scans", headers=h, data=form).json()
+    pid = first["project_id"]
+    busy = client.post(f"/api/projects/{pid}/rescan", headers=h, json={"authorized": True})
+    assert busy.status_code == 409 and "already queued" in busy.json()["detail"]
+    with SessionLocal() as db:
+        db.get(Scan, first["id"]).status = "completed"
+        db.commit()
+    assert "permission" in client.post(f"/api/projects/{pid}/rescan", headers=h, json={}).json()["detail"]
+    r = client.post(f"/api/projects/{pid}/rescan", headers=h, json={"authorized": True})
+    assert r.status_code == 200, r.text
+    with SessionLocal() as db:
+        again = db.get(Scan, r.json()["id"])
+        assert again.status == "queued" and again.checks.get("host_ports") and not again.checks.get("host_tls")
+        assert again.options.get("full_ports") is True
+        assert any("Re-scan of scan #" in n for n in again.notes)
+        assert any("authorised" in n for n in again.notes)
+        db.add(Project(name="z", source_type="zip", source="z.zip"))
+        db.commit()
+        zid = db.scalar(__import__("sqlalchemy").select(Project.id).where(Project.source_type == "zip"))
+    z = client.post(f"/api/projects/{zid}/rescan", headers=h, json={"authorized": True})
+    assert z.status_code == 400 and "upload the new zip" in z.json()["detail"]
+    assert client.post("/api/projects/999999/rescan", headers=h, json={}).status_code == 404

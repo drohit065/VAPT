@@ -3,6 +3,7 @@ import { Link, useNavigate, useOutletContext } from 'react-router-dom'
 import { api } from '../api.js'
 import { can } from '../components/Layout.jsx'
 import { CountChips, SEVERITIES, SevBadge, fmtTime } from '../components/Severity.jsx'
+import { rescanLabel, rescanProject } from '../components/rescan.js'
 
 const TYPES = { git: 'Git', zip: 'Zip', url: 'Website / API', image: 'Image', host: 'Server / IP' }
 const RISK_ORDER = { Critical: 0, High: 1, Medium: 2, Low: 3, None: 4 }
@@ -23,6 +24,12 @@ export default function Projects() {
     const s = p.latest_completed_scan || p.latest_scan
     if (!s) return
     navigate(s.status === 'completed' ? `/scans/${s.id}/report` : `/scans/${s.id}`)
+  }
+
+  async function rescan(e, p) {
+    e.stopPropagation()
+    setError('')
+    try { await rescanProject(p, navigate) } catch (err) { setError(err.message) }
   }
 
   async function remove(e, p) {
@@ -92,7 +99,7 @@ export default function Projects() {
                 <th>Last scan</th>
                 <th>Open findings</th>
                 <th>Risk</th>
-                {can(user, 'admin') && <th aria-label="Actions" />}
+                {can(user, 'analyst') && <th aria-label="Actions" />}
               </tr>
             </thead>
             <tbody>
@@ -121,10 +128,18 @@ export default function Projects() {
                     <td data-label="Risk">
                       {done ? <SevBadge level={done.risk} /> : <span className="muted">—</span>}
                     </td>
-                    {can(user, 'admin') && (
-                      <td data-label="">
-                        <button type="button" className="linkbtn danger" onClick={e => remove(e, p)}
-                                disabled={last?.status === 'running'} title="Delete project">Delete</button>
+                    {can(user, 'analyst') && (
+                      <td data-label="" className="row-actions">
+                        <button type="button" className="linkbtn" onClick={e => rescan(e, p)}
+                                disabled={['queued', 'running'].includes(last?.status)}
+                                title={p.source_type === 'zip' ? 'Zip uploads are not kept: upload the new zip'
+                                  : 'Run the last scan of this project again now'}>
+                          {rescanLabel(p)}
+                        </button>
+                        {can(user, 'admin') && (
+                          <button type="button" className="linkbtn danger" onClick={e => remove(e, p)}
+                                  disabled={last?.status === 'running'} title="Delete project">Delete</button>
+                        )}
                       </td>
                     )}
                   </tr>

@@ -5,6 +5,7 @@ import { can } from '../components/Layout.jsx'
 import LoginFields, { EMPTY_LOGIN, loginPayload } from '../components/LoginFields.jsx'
 import { CountChips, SEVERITIES, SevBadge, SeverityBar, fmtTime } from '../components/Severity.jsx'
 import SonarCard from '../components/SonarCard.jsx'
+import { rescanLabel, rescanProject } from '../components/rescan.js'
 
 const CHECK_LABELS = {
   code: 'Code flaws',
@@ -502,6 +503,18 @@ export default function ScanReport() {
     }
   }
 
+  async function rescan() {
+    setDlError('')
+    try {
+      setBusy('rescan')
+      await rescanProject({ ...scan.project, id: scan.project.id }, navigate)
+    } catch (e) {
+      setDlError(e.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
   async function deleteScan(h) {
     if (!window.confirm(`Delete scan #${h.id} and its findings? This cannot be undone.`)) return
     try {
@@ -577,6 +590,13 @@ export default function ScanReport() {
         </div>
         <div className="head-actions">
           <Link className="btn secondary" to={`/scans/${scan.id}`}>Scan details</Link>
+          {can(user, 'analyst') && (
+            <button type="button" className="btn secondary rescan-btn" onClick={rescan} disabled={!!busy}
+                    title={scan.project.source_type === 'zip' ? 'Zip uploads are not kept: upload the new zip'
+                      : 'Run this scan again now with the same settings'}>
+              <span aria-hidden="true">⟳</span> {busy === 'rescan' ? 'Starting…' : rescanLabel(scan.project)}
+            </button>
+          )}
           {scan.status === 'completed' && (
             <>
               <button type="button" className="btn secondary" onClick={() => exportAs('csv')} disabled={!!busy}>

@@ -5,8 +5,8 @@ from sqlalchemy.orm import Session, selectinload
 
 from ..auth import CurrentUser, audit, client_ip, require_role, require_user
 from ..db import get_db
-from ..models import Project
-from ..schedules import RESCHEDULABLE, SCHEDULES, config_from_scan, next_run
+from ..models import Project, Scan
+from ..schedules import RESCHEDULABLE, SCHEDULES, config_from_scan, next_run, scan_from_config
 from ..summary import project_summary, scan_brief
 
 router = APIRouter(prefix="/api/projects", tags=["projects"], dependencies=[Depends(require_user)])
@@ -118,6 +118,51 @@ def set_schedule(project_id: int, body: ScheduleIn, request: Request, db: Sessio
     audit(user.username, "schedule_changed", p.name, {"schedule": body.schedule, "hour_utc": body.hour_utc}
           | ({"credentials": creds_action} if creds_action else {}), client_ip(request))
     return project_summary(p)
+
+
+class RescanIn(BaseModel):
+    authorized: bool = False
+
+
+@router.post("/{project_id}/rescan")
+def rescan(project_id: int, body: RescanIn, request: Request, db: Session = Depends(get_db),
+           user: CurrentUser = Depends(require_role("analyst"))):
+    """Run the project again now, with the settings of its last scan."""
+    p = db.get(Project, project_id)
+    if not p:
+        raise HTTPException(404, "Project not found")
+    if p.source_type not in RESCHEDULABLE:
+        raise HTTPException(400, "A zip upload is not kept after its scan: upload the new zip on the New scan page.")
+    busy = next((s for s in p.scans if s.status in ("queued", "running")), None)
+    if busy:
+        raise HTTPException(409, f"Scan #{busy.id} of this project is already {busy.status}.")
+    last = next((s for s in sorted(p.scans, key=lambda s: s.id, reverse=True) if s.checks), None)
+    if not last:
+        raise HTTPException(400, "This project has no earlier scan to repeat: start one on the New scan page.")
+    extra = []
+    if p.source_type in ("url", "host"):
+        if not body.authorized:
+            raise HTTPException(400, "Confirm that you own these targets or have permission to test them.")
+        extra.append("The operator confirmed being authorised to test these "
+                     + ("servers." if p.source_type == "host" else "targets."))
+    if p.source_type == "host":
+        from .. import hostscan
+        from ..settings_store import load as load_setting
+        ranges = (load_setting(db, "host_scan")[0] or {}).get("private_ranges") or []
+        try:
+            hostscan.resolve_targets([e for e in p.source.splitlines() if e.strip()], ranges, hostscan.own_networks())
+        except (hostscan.ValidationError, ValueError) as e:
+            raise HTTPException(400, str(e) or "Invalid target")
+    cfg = config_from_scan(last)
+    if not cfg.get("checks"):
+        raise HTTPException(400, "The last scan had no checks to repeat: start one on the New scan page.")
+    scan = scan_from_config(p, cfg, f"Re-scan of scan #{last.id} started by {user.username}", extra)
+    db.add(scan)
+    db.commit()
+    audit(user.username, "scan_created", f"scan {scan.id}: {p.name}"[:300],
+          {"source_type": p.source_type, "rescan_of": last.id,
+           "checks": [k for k, v in (scan.checks or {}).items() if v]}, client_ip(request))
+    return {"id": scan.id, "project_id": p.id}
 
 
 @router.delete("/{project_id}")
