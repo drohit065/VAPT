@@ -724,12 +724,18 @@ export default function ScanReport() {
               {checksPresent.map(c => <option key={c} value={c}>{CHECK_LABELS[c] || c}</option>)}
             </select>
           )}
-          {shown.length > 0 && (
-            <button type="button" className="linkbtn" onClick={toggleAll}>
-              {allOpen ? 'Collapse all' : 'Expand all'}
-            </button>
-          )}
         </div>
+        {shown.length > 0 && (
+          <div className="list-actions">
+            <button type="button" className={`btn secondary expand-btn${allOpen ? ' is-open' : ''}`} onClick={toggleAll}
+                    aria-expanded={allOpen}>
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor"
+                   strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 6l6 6-6 6" /></svg>
+              {allOpen ? 'Collapse all' : `Expand all ${shown.length} finding${shown.length === 1 ? '' : 's'}`}
+            </button>
+            <span className="small muted">{allOpen ? 'Showing full details.' : 'Or click any finding to see its details and fix.'}</span>
+          </div>
+        )}
 
         {findings.length === 0 && <div className="empty">No findings. 🎉</div>}
         {findings.length > 0 && shown.length === 0 && <div className="empty">No findings match this filter.</div>}

@@ -902,3 +902,10 @@ html[data-ui="dark"] { --live: rgb(var(--a-rgb, 127,211,217)); }
 .rescan-btn span { display: inline-block; margin-right: 2px; }
 .row-actions { white-space: nowrap; }
 .row-actions .linkbtn + .linkbtn { margin-left: 12px; }
+
+/* Report: Expand / Collapse all, left above the findings list */
+.list-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 4px 0 14px; }
+.expand-btn { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
+.expand-btn svg { transition: transform .2s ease; }
+.expand-btn.is-open svg { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .expand-btn svg { transition: none; } }
